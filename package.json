@@ -183,7 +183,7 @@
     "lint": "eslint ./client/src ./server/src",
     "format:check": "prettier --check client/src server/src eslint.config.mjs",
     "format:fix": "prettier --write client/src server/src eslint.config.mjs",
-    "postinstall": "cd client && npm install && cd ../server && npm install && cd .."
+    "postinstall": "cd client && npm ci && cd ../server && npm ci && cd .."
   },
   "overrides": {
     "diff": "^9.0.0",
