@@ -5,6 +5,10 @@ on:
       - "*"
 
 name: Publish Extension
+
+permissions:
+  contents: read
+
 jobs:
   test:
     permissions:
