@@ -16,7 +16,7 @@ export function getDocumentSymbols(text: string): DocumentSymbol[] {
       relation = undefined;
     }
 
-    const header = /^(\s*type\s+)([^\s:@#]+)$/.exec(code);
+    const header = /^(\s*(?:extend\s+)?type\s+)([^\s:@#]+)$/.exec(code);
     const definition = /^(\s*define\s+)([^\s:@#]+)\s*:/.exec(code);
     const match = header ?? definition;
     if (/^\s*define\b/.test(code)) relation = undefined;

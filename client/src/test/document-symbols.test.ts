@@ -44,6 +44,7 @@ suite("Document symbols", () => {
       assert.strictEqual(doc.getText(result[0].children[0].range), "define member: [team#member]");
       await setTestContent(
         [
+          "module access",
           "define orphan: [user]",
           "type team",
           "extend type team",
@@ -59,9 +60,15 @@ suite("Document symbols", () => {
         scoped.map((type) => [type.name, type.children.length]),
         [
           ["team", 0],
+          ["team", 1],
           ["org", 0],
         ],
       );
+      const extension = scoped[1];
+      assert.strictEqual(extension.selectionRange.start.line, 3);
+      assert.strictEqual(doc.getText(extension.selectionRange), "team");
+      assert.strictEqual(doc.getText(extension.children[0].selectionRange), "extra");
+      assert.ok(extension.range.contains(extension.children[0].range));
       await setTestContent("");
       assert.strictEqual((await symbols())?.length ?? 0, 0);
     } finally {
