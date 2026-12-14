@@ -450,7 +450,9 @@ export function startServer(connection: _Connection) {
 
     const contents: MarkupContent = {
       kind: MarkupKind.Markdown,
-      value: `**${symbol}**  \n${docSummary.summary}  \n[Link to documentation](${docSummary.link}])`,
+      value:
+        `**${symbol}**  \n${docSummary.summary}` +
+        (docSummary.link ? `  \n[Link to documentation](${docSummary.link})` : ""),
     };
     return {
       contents,
