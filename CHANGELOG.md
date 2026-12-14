@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.31](https://github.com/openfga/vscode-ext/compare/v0.2.30...v0.2.31) (2026-12-14)
+
+
+### Added
+
+* show OpenFGA types and relations in the editor outline ([#666](https://github.com/openfga/vscode-ext/issues/666)) ([d457b67](https://github.com/openfga/vscode-ext/commit/d457b67d845210cca3342afc771778666fc9c52d))
+
 ## [0.2.30](https://github.com/openfga/vscode-ext/compare/v0.2.29...v0.2.30) (2026-11-17)
 
 
