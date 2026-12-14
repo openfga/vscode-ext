@@ -11,6 +11,45 @@ suite("Should show hover", () => {
 
     await testHover(docUri, new vscode.Position(1, 6), [hover]);
   });
+
+  test("Links to documentation without extra characters", async () => {
+    await activate(docUri);
+    const document = await vscode.workspace.openTextDocument(docUri);
+    const line = document.lineAt(8).text;
+    const position = new vscode.Position(8, line.indexOf("from") + 1);
+    const hovers = await vscode.commands.executeCommand<vscode.Hover[]>(
+      "vscode.executeHoverProvider",
+      docUri,
+      position,
+    );
+
+    assert.equal(hovers.length, 1);
+    assert.equal(hovers[0].contents.length, 1);
+    const content = hovers[0].contents[0];
+    assert.ok(content instanceof vscode.MarkdownString);
+    assert.equal(
+      content.value,
+      "**from**  \nAllows referencing relations on related objects.  \n" +
+        "[Link to documentation](https://openfga.dev/docs/configuration-language#referencing-relations-on-related-objects)",
+    );
+  });
+
+  test("Omits the documentation link when none is provided", async () => {
+    await activate(docUri);
+    const hovers = await vscode.commands.executeCommand<vscode.Hover[]>(
+      "vscode.executeHoverProvider",
+      docUri,
+      new vscode.Position(1, 6),
+    );
+
+    assert.equal(hovers.length, 1);
+    assert.equal(hovers[0].contents.length, 1);
+    const content = hovers[0].contents[0];
+    assert.ok(content instanceof vscode.MarkdownString);
+    assert.match(content.value, /^\*\*schema\*\*  \nDefines the schema version/);
+    assert.ok(!content.value.includes("[Link to documentation]"));
+    assert.ok(!content.value.includes("undefined"));
+  });
 });
 
 function toRange(sLine: number, sChar: number, eLine: number, eChar: number) {

@@ -48,7 +48,6 @@ export const defaultDocumentationMap: DocumentationMap = {
   },
   [getSymbol(OpenFGAParser.SCHEMA)]: {
     summary:
-      "Defines the schema version to be used, with currently only support for '1.1'. Note that the 1.0 schema is deprecated.",
-    link: "https://openfga.dev/docs/modeling/migrating/migrating-schema-1-1",
+      "Defines the schema version to be used, with currently only support for '1.1' and '1.2'.",
   },
 };
