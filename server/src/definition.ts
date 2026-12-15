@@ -172,24 +172,44 @@ function toRange(document: TextDocument, span: Span): Range {
   return { start: document.positionAt(span.start), end: document.positionAt(span.end) };
 }
 
+type SymbolResolution =
+  | { status: "unhandled" }
+  | { status: "suppressed" }
+  | { status: "resolved"; origin: Span; enclosingType?: string; targets: Declaration[] };
+
+export type SymbolHoverResult = { handled: false } | { handled: true; hover?: Hover };
+
+function spanContains(span: Span, offset: number, inclusiveEnd: boolean): boolean {
+  return span.start <= offset && (inclusiveEnd ? offset <= span.end : offset < span.end);
+}
+
 function resolveSymbol(
   document: TextDocument,
   position: Position,
   options: { inclusiveEnd: boolean; relationsOnly?: boolean },
-): { origin: Span; enclosingType?: string; targets: Declaration[] } | undefined {
+): SymbolResolution {
   const source = stripComments(document.getText());
   const offset = document.offsetAt(position);
   const blocks = typeBlocks(source);
   const activeIndex = blocks.findIndex(
     (block) => block.start <= offset && (offset < block.end || block.end === source.length),
   );
-  if (activeIndex < 0) return;
+  if (activeIndex < 0) return { status: "unhandled" };
 
   const active = parseBlock(source, blocks[activeIndex]);
-  const reference = active.references.find(
-    ({ identifier: name }) => name.start <= offset && (options.inclusiveEnd ? offset <= name.end : offset < name.end),
-  );
-  if (!reference || (options.relationsOnly && reference.kind !== "relation")) return;
+  const reference = active.references.find(({ identifier: name }) => spanContains(name, offset, options.inclusiveEnd));
+  if (!reference) {
+    if (options.relationsOnly) {
+      const onDeclaration = active.types.some(
+        (type) =>
+          spanContains(type.declaration.selection, offset, false) ||
+          type.relations.some((relation) => spanContains(relation.declaration.selection, offset, false)),
+      );
+      if (onDeclaration) return { status: "suppressed" };
+    }
+    return { status: "unhandled" };
+  }
+  if (options.relationsOnly && reference.kind !== "relation") return { status: "suppressed" };
 
   const types: TypeDefinition[] = [];
   for (let i = 0; i < blocks.length; i++) {
@@ -217,6 +237,7 @@ function resolveSymbol(
   const unique = new Map<number, Declaration>();
   for (const target of targets) unique.set(target.selection.start, target);
   return {
+    status: "resolved",
     origin: reference.identifier,
     enclosingType: active.types[0]?.declaration.name,
     targets: [...unique.values()],
@@ -225,7 +246,7 @@ function resolveSymbol(
 
 export function getDefinitionLocations(document: TextDocument, position: Position): LocationLink[] {
   const resolved = resolveSymbol(document, position, { inclusiveEnd: true });
-  if (!resolved) return [];
+  if (resolved.status !== "resolved") return [];
 
   const originSelectionRange = toRange(document, resolved.origin);
   return resolved.targets.map((target) => {
@@ -271,9 +292,10 @@ function markdownCodeBlock(code: string): string {
   return `${fence}openfga\n${code}\n${fence}`;
 }
 
-export function getSymbolHover(document: TextDocument, position: Position): Hover | undefined {
+export function getSymbolHover(document: TextDocument, position: Position): SymbolHoverResult {
   const resolved = resolveSymbol(document, position, { inclusiveEnd: false, relationsOnly: true });
-  if (!resolved || !resolved.targets.length) return;
+  if (resolved.status === "unhandled") return { handled: false };
+  if (resolved.status === "suppressed" || !resolved.targets.length) return { handled: true };
 
   const showOwnerType =
     resolved.targets.length > 1 || resolved.targets.some((target) => target.ownerType !== resolved.enclosingType);
@@ -288,10 +310,13 @@ export function getSymbolHover(document: TextDocument, position: Position): Hove
   });
 
   return {
-    contents: {
-      kind: MarkupKind.Markdown,
-      value: sections.join("\n\n---\n\n"),
+    handled: true,
+    hover: {
+      contents: {
+        kind: MarkupKind.Markdown,
+        value: sections.join("\n\n---\n\n"),
+      },
+      range: toRange(document, resolved.origin),
     },
-    range: toRange(document, resolved.origin),
   };
 }

@@ -118,6 +118,35 @@ suite("Should show hover", () => {
       const fencedHover = await hoverValue(multiUri, 10, ": viewer", 3);
       assert.ok(fencedHover.startsWith("````openfga\n"));
       assert.ok(fencedHover.endsWith("\n````"));
+
+      // Keyword-named type references and declarations suppress keyword hover fallback
+      await setTestContent(
+        [
+          "model",
+          "  schema 1.1",
+          "type schema",
+          "type type",
+          "type doc",
+          "  relations",
+          "    define schema: [schema, type]",
+        ].join("\n"),
+      );
+      for (const [line, snippet, offset] of [
+        [2, "schema", 1],
+        [6, "schema:", 1],
+        [6, "[schema", 2],
+        [6, ", type]", 3],
+      ] as const) {
+        const hovers = await vscode.commands.executeCommand<vscode.Hover[]>(
+          "vscode.executeHoverProvider",
+          multiUri,
+          new vscode.Position(line, doc.lineAt(line).text.indexOf(snippet) + offset),
+        );
+        assert.strictEqual(hovers.length, 0);
+      }
+      // Actual `type` and `define` keywords still show keyword documentation
+      assert.ok((await hoverValue(multiUri, 2, "type")).startsWith("**type**"));
+      assert.ok((await hoverValue(multiUri, 6, "define")).startsWith("**define**"));
     } finally {
       await setTestContent(original);
     }

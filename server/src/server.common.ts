@@ -449,8 +449,8 @@ export function startServer(connection: _Connection) {
 
     if (doc.languageId === "openfga") {
       const symbolHover = getSymbolHover(doc, params.position);
-      if (symbolHover) {
-        return symbolHover;
+      if (symbolHover.handled) {
+        return symbolHover.hover;
       }
     }
 
