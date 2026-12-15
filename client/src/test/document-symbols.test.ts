@@ -180,9 +180,11 @@ suite("Document symbols", () => {
           "  schema 1.1",
           "# A comment with an emoji: \u{1f9ea}",
           "type user-group",
+          "type user--group",
+          "type user-",
           "type company/team",
           "  relations",
-          "    define can.read: [user-group]",
+          "    define can.read: [user-group, user--group, user-]",
           "type broken",
           "  relations",
           "    define incomplete:",
@@ -208,21 +210,25 @@ suite("Document symbols", () => {
         const range = doc.getWordRangeAtPosition(new vscode.Position(line, col));
         return range ? doc.getText(range) : undefined;
       };
-      assert.strictEqual(wordAt(6, "user-group", 4), "user-group");
-      assert.strictEqual(wordAt(12, "company/team", 7), "company/team");
-      assert.strictEqual(wordAt(14, "#can.read", 4), "can.read");
-      assert.strictEqual(wordAt(14, "#can.read", 0), "company/team");
+      assert.strictEqual(wordAt(8, "user-group", 4), "user-group");
+      assert.strictEqual(wordAt(8, "user--group", 5), "user--group");
+      assert.strictEqual(wordAt(8, "user-]", 4), "user-");
+      assert.strictEqual(wordAt(14, "company/team", 7), "company/team");
+      assert.strictEqual(wordAt(16, "#can.read", 4), "can.read");
+      assert.strictEqual(wordAt(16, "#can.read", 0), "company/team");
 
-      await expectDefinition(6, "[user-group]", 3, "user-group", 5);
-      await expectDefinition(12, "[company/team]", 4, "company/team", 8);
-      await expectDefinition(13, ": can.read", 6, "can.read", 5);
-      await expectDefinition(13, "from parent", 12, "parent", 6);
-      await expectDefinition(14, "#can.read", 6, "can.read", 4);
-      await expectDefinition(16, "(can-delete", 15, "can-delete", 4);
-      await expectDefinition(18, "user-group", 3, "user-group", 4);
-      assert.strictEqual((await definition(20, ": member", 3)).length, 0);
-      assert.strictEqual((await definition(22, ": can.read", 3)).length, 0);
+      await expectDefinition(8, "[user-group", 3, "user-group", 5);
+      await expectDefinition(8, "user--group", 4, "user--group", 5);
+      await expectDefinition(8, "user-]", 5, "user-", 4);
+      await expectDefinition(14, "[company/team]", 6, "company/team", 8);
+      await expectDefinition(15, ": can.read", 8, "can.read", 5);
+      await expectDefinition(15, "from parent", 14, "parent", 6);
+      await expectDefinition(16, "#can.read", 8, "can.read", 4);
+      await expectDefinition(18, "(can-delete", 17, "can-delete", 4);
+      await expectDefinition(20, "user-group", 3, "user-group", 4);
+      assert.strictEqual((await definition(22, ": member", 3)).length, 0);
       assert.strictEqual((await definition(24, ": can.read", 3)).length, 0);
+      assert.strictEqual((await definition(26, ": can.read", 3)).length, 0);
     } finally {
       await setTestContent(original);
       await vscode.window.activeTextEditor!.edit((edit) => edit.setEndOfLine(eol));
