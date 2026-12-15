@@ -401,10 +401,7 @@ export function startServer(connection: _Connection) {
     if (fileName.match(/\.(fga|openfga)$/)) {
       const definition = getDefinitionRange(doc.getText(), doc.offsetAt(params.position));
       if (!definition) return undefined;
-      return Location.create(
-        doc.uri,
-        Range.create(doc.positionAt(definition.start), doc.positionAt(definition.end)),
-      );
+      return Location.create(doc.uri, Range.create(doc.positionAt(definition.start), doc.positionAt(definition.end)));
     }
 
     if (fileName.match(/\.(fga|openfga)\.yaml$/)) {

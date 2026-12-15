@@ -53,6 +53,21 @@ export function getDefinitionRange(text: string, offset: number): OffsetRange | 
   if (tokenStart >= tokenEnd) return undefined;
 
   const name = code.slice(tokenStart, tokenEnd);
+  const tokenRange = { start: line.start + tokenStart, end: line.start + tokenEnd };
+  const isDeclaration = (definition: OffsetRange) =>
+    definition.start === tokenRange.start && definition.end === tokenRange.end;
+  for (const definition of typeDefinitions.values()) {
+    if (isDeclaration(definition)) return definition;
+  }
+  for (const definitions of relationDefinitions.values()) {
+    for (const definition of definitions.values()) {
+      if (isDeclaration(definition)) return definition;
+    }
+  }
+  for (const definition of conditionDefinitions.values()) {
+    if (isDeclaration(definition)) return definition;
+  }
+
   const reference = /([\w-]+)#([\w-]+)/g;
   for (const match of code.matchAll(reference)) {
     const typeStart = match.index!;
@@ -170,7 +185,9 @@ function getModelLineMapping(model: string, source: string, sourceStart: number)
 }
 
 function toModelOffset(mapping: ModelLine[], sourceOffset: number): number | undefined {
-  const line = mapping.find((candidate) => sourceOffset >= candidate.sourceStart && sourceOffset <= candidate.sourceEnd);
+  const line = mapping.find(
+    (candidate) => sourceOffset >= candidate.sourceStart && sourceOffset <= candidate.sourceEnd,
+  );
   return line ? line.start + Math.min(sourceOffset - line.sourceStart, line.end - line.start) : undefined;
 }
 
