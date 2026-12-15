@@ -433,6 +433,11 @@ suite("Should show hover", () => {
     const ticketUserHover = await hoverText(ticketsUri, 5, "user");
     assert.ok(ticketUserHover.startsWith("[module core]("));
     assert.ok(ticketUserHover.includes("core.fga#L3,6)"));
+
+    // File link paths in `fga.mod` suppress bogus keyword hover fallback (e.g. `model` in `model/core.fga`)
+    const modUri = getDocUri("modular-models/fga.mod");
+    await activate(modUri);
+    assert.strictEqual((await hoverAt(modUri, 2, "model/core.fga", 1)).length, 0);
   });
 
   test("Links to documentation without extra characters", async () => {

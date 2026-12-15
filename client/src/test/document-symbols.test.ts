@@ -554,6 +554,17 @@ suite("Document symbols", () => {
       new vscode.Position(4, doc.lineAt(4).text.indexOf("model/jira/tickets.fga") + "model".length),
     );
     assert.strictEqual(modPathWord ? doc.getText(modPathWord) : undefined, "model/jira/tickets.fga");
+    const modLinks =
+      (await vscode.commands.executeCommand<vscode.DocumentLink[]>("vscode.executeLinkProvider", modUri)) ?? [];
+    assert.deepStrictEqual(
+      modLinks.map((link) => [doc.getText(link.range), link.target?.toString()]),
+      [
+        ["model/core.fga", coreUri.toString()],
+        ["model/jira/projects.fga", projectsUri.toString()],
+        ["model/jira/tickets.fga", ticketsUri.toString()],
+        ["model/confluence.fga", confluenceUri.toString()],
+      ],
+    );
     await expectCrossFileDef(modUri, 2, "model/core.fga", coreUri, 0, "model/core.fga");
     await expectCrossFileDef(modUri, 4, "model/jira/tickets.fga", ticketsUri, 0, "model/jira/tickets.fga");
     const nonPathLinks =
@@ -563,5 +574,61 @@ suite("Document symbols", () => {
         new vscode.Position(0, 1),
       )) ?? [];
     assert.strictEqual(nonPathLinks.length, 0);
+
+    // Document links and Go to Definition on `model_file` and `tuple_file` in `.fga.yaml`
+    const modelFileYamlUri = getDocUri("diagnostics/model-file-diagnsotic.openfga.yaml");
+    const testModelFileUri = getDocUri("diagnostics/test-model-file.fga");
+    await activate(modelFileYamlUri);
+    const yamlLinks =
+      (await vscode.commands.executeCommand<vscode.DocumentLink[]>("vscode.executeLinkProvider", modelFileYamlUri)) ??
+      [];
+    assert.deepStrictEqual(
+      yamlLinks.map((link) => [doc.getText(link.range), link.target?.toString()]),
+      [["./test-model-file.fga", testModelFileUri.toString()]],
+    );
+    await expectCrossFileDef(
+      modelFileYamlUri,
+      4,
+      "./test-model-file.fga",
+      testModelFileUri,
+      0,
+      "./test-model-file.fga",
+    );
+
+    const yamlUri = getDocUri("diagnostics/diagnostics.fga.yaml");
+    await activate(yamlUri);
+    const originalYaml = doc.getText();
+    try {
+      await setTestContent(
+        [
+          "model_file: ../modular-models/fga.mod",
+          'tuple_file: "./tuples.yaml"',
+          "tests:",
+          "  - name: test-1",
+          "    tuple_file: '../modular-models/output.json'",
+        ].join("\n"),
+      );
+      const multiFileLinks =
+        (await vscode.commands.executeCommand<vscode.DocumentLink[]>("vscode.executeLinkProvider", yamlUri)) ?? [];
+      assert.deepStrictEqual(
+        multiFileLinks.map((link) => [doc.getText(link.range), link.target?.toString()]),
+        [
+          ["../modular-models/fga.mod", modUri.toString()],
+          ["./tuples.yaml", getDocUri("diagnostics/tuples.yaml").toString()],
+          ["../modular-models/output.json", getDocUri("modular-models/output.json").toString()],
+        ],
+      );
+      await expectCrossFileDef(yamlUri, 0, "../modular-models/fga.mod", modUri, 0, "../modular-models/fga.mod");
+      await expectCrossFileDef(
+        yamlUri,
+        4,
+        "../modular-models/output.json",
+        getDocUri("modular-models/output.json"),
+        0,
+        "../modular-models/output.json",
+      );
+    } finally {
+      await setTestContent(originalYaml);
+    }
   });
 });

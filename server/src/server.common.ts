@@ -35,7 +35,7 @@ import {
 import { getRangeOfWord } from "./helpers";
 import { createDiagnostics } from "./dsl-utils";
 import { getDocumentSymbols } from "./document-symbols";
-import { ReadExternalFile, getDefinitionLocations, getSymbolHover } from "./definition";
+import { ReadExternalFile, getDefinitionLocations, getDocumentLinks, getSymbolHover } from "./definition";
 import { URI, Utils } from "vscode-uri";
 
 import { clientUtils } from "./client-utils";
@@ -76,6 +76,9 @@ export function startServer(connection: _Connection) {
         hoverProvider: true,
         documentSymbolProvider: true,
         definitionProvider: true,
+        documentLinkProvider: {
+          resolveProvider: false,
+        },
         codeActionProvider: true,
         diagnosticProvider: {
           identifier: "openfga",
@@ -410,6 +413,11 @@ export function startServer(connection: _Connection) {
   connection.onDefinition(async ({ textDocument, position }) => {
     const doc = documents.get(textDocument.uri);
     return doc ? getDefinitionLocations(doc, position, readExternalFile) : [];
+  });
+
+  connection.onDocumentLinks(({ textDocument }) => {
+    const doc = documents.get(textDocument.uri);
+    return doc ? getDocumentLinks(doc) : [];
   });
 
   connection.onCodeAction((params: CodeActionParams) => {

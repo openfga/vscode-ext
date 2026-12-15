@@ -2,10 +2,17 @@ import * as antlr from "antlr4";
 import OpenFGALexer from "@openfga/syntax-transformer/dist/gen/OpenFGALexer";
 import OpenFGAParser from "@openfga/syntax-transformer/dist/gen/OpenFGAParser";
 import OpenFGAParserListener from "@openfga/syntax-transformer/dist/gen/OpenFGAParserListener";
-import { Hover, LocationLink, MarkupKind, Position, Range } from "vscode-languageserver";
+import { DocumentLink, Hover, LocationLink, MarkupKind, Position, Range } from "vscode-languageserver";
 import { TextDocument } from "vscode-languageserver-textdocument";
 import { URI, Utils } from "vscode-uri";
-import { YamlRelationRef, YamlStoreInfo, getModFileContents, getModFileEntries, getYamlStoreInfo } from "./yaml-utils";
+import {
+  YamlFileRef,
+  YamlRelationRef,
+  YamlStoreInfo,
+  getModFileContents,
+  getModFileEntries,
+  getYamlStoreInfo,
+} from "./yaml-utils";
 
 export type ReadExternalFile = (
   baseUri: URI,
@@ -299,6 +306,7 @@ async function loadSiblingModuleDocuments(
 ): Promise<TextDocument[]> {
   if (!readExternalFile) return [];
   const fileUri = URI.parse(document.uri);
+  if (fileUri.scheme === "untitled") return [];
   const normalizedFileUri = fileUri.toString();
 
   let dir = Utils.dirname(fileUri);
@@ -377,12 +385,25 @@ async function resolveInDslSlice(
           : [],
     );
 
-  const isResolvedLocally =
-    reference.kind === "type"
-      ? getParsedTypesForNames(dslSources, new Set([reference.identifier.name])).some(
-          ({ type }) => type.declaration.name === reference.identifier.name && !type.declaration.isExtension,
-        )
-      : !reference.tupleset && findRelations(new Set([reference.type]), reference.identifier.name).length > 0;
+  const isResolvedLocally = (() => {
+    if (reference.kind === "type") {
+      return getParsedTypesForNames(dslSources, new Set([reference.identifier.name])).some(
+        ({ type }) => type.declaration.name === reference.identifier.name && !type.declaration.isExtension,
+      );
+    }
+    if (!reference.tupleset) {
+      return findRelations(new Set([reference.type]), reference.identifier.name).length > 0;
+    }
+    const localTupleset = findRelations(new Set([reference.type]), reference.tupleset);
+    if (!localTupleset.length) return false;
+    const localTargetTypes = new Set(localTupleset.flatMap(({ relation }) => relation.directTypes));
+    for (const targetType of localTargetTypes) {
+      if (!findRelations(new Set([targetType]), reference.identifier.name).length) {
+        return false;
+      }
+    }
+    return true;
+  })();
 
   const isModularFile = Boolean(options.allowSiblingModules && (activeBlock.moduleName || activeBlock.isExtension));
   if (isModularFile && !isResolvedLocally) {
@@ -565,21 +586,57 @@ async function resolveSymbol(
   return { status: "unhandled" };
 }
 
+function getDocumentFileRefs(document: TextDocument): YamlFileRef[] {
+  if (document.languageId === "yaml-store-openfga") {
+    return getCachedYamlStoreInfo(document, document.getText()).fileRefs;
+  }
+  if (document.languageId === "mod-openfga") {
+    return getModFileEntries(document.getText());
+  }
+  return [];
+}
+
+function isLocalFilePath(path: string): boolean {
+  return path.trim().length > 0 && !/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(path) && !/^[a-zA-Z]:[\\/]/.test(path);
+}
+
+function normalizeRelativePath(path: string): string {
+  return path.replace(/\\/g, "/");
+}
+
+export function getDocumentLinks(document: TextDocument): DocumentLink[] {
+  const refs = getDocumentFileRefs(document);
+  if (!refs.length) return [];
+
+  const baseUri = URI.parse(document.uri);
+  if (baseUri.scheme === "untitled") return [];
+  const links: DocumentLink[] = [];
+  for (const ref of refs) {
+    if (!isLocalFilePath(ref.path)) continue;
+    const targetUri = Utils.resolvePath(baseUri, "..", normalizeRelativePath(ref.path)).toString();
+    links.push(DocumentLink.create(toRange(document, ref), targetUri));
+  }
+  return links;
+}
+
 export async function getDefinitionLocations(
   document: TextDocument,
   position: Position,
   readExternalFile?: ReadExternalFile,
 ): Promise<LocationLink[]> {
-  if (document.languageId === "mod-openfga") {
-    if (!readExternalFile) return [];
+  const fileRefs = getDocumentFileRefs(document);
+  if (fileRefs.length) {
     const offset = document.offsetAt(position);
-    const entry = getModFileEntries(document.getText()).find((item) => spanContains(item, offset, true));
-    if (!entry) return [];
-    const loaded = await readExternalFile(URI.parse(document.uri), entry.path);
-    if (!loaded) return [];
-    const originSelectionRange = toRange(document, entry);
-    const startOfFile = { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } };
-    return [LocationLink.create(loaded.uri.toString(), startOfFile, startOfFile, originSelectionRange)];
+    const fileRef = fileRefs.find((item) => spanContains(item, offset, true));
+    if (fileRef) {
+      const baseUri = URI.parse(document.uri);
+      if (!readExternalFile || baseUri.scheme === "untitled" || !isLocalFilePath(fileRef.path)) return [];
+      const loaded = await readExternalFile(baseUri, normalizeRelativePath(fileRef.path));
+      if (!loaded) return [];
+      const originSelectionRange = toRange(document, fileRef);
+      const startOfFile = { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } };
+      return [LocationLink.create(loaded.uri.toString(), startOfFile, startOfFile, originSelectionRange)];
+    }
   }
 
   const resolved = await resolveSymbol(document, position, { inclusiveEnd: true }, readExternalFile);
@@ -638,6 +695,14 @@ export async function getSymbolHover(
   position: Position,
   readExternalFile?: ReadExternalFile,
 ): Promise<SymbolHoverResult> {
+  const fileRefs = getDocumentFileRefs(document);
+  if (fileRefs.length) {
+    const offset = document.offsetAt(position);
+    if (fileRefs.some((item) => spanContains(item, offset, false))) {
+      return { handled: true };
+    }
+  }
+
   const resolved = await resolveSymbol(
     document,
     position,

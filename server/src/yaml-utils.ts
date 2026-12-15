@@ -180,6 +180,12 @@ export function getTooManyTuplesException(range: TokenRange, textDocument: TextD
   };
 }
 
+export type YamlFileRef = {
+  path: string;
+  start: number;
+  end: number;
+};
+
 export type YamlRelationRef = {
   ownerType: string;
   relation: string;
@@ -190,6 +196,7 @@ export type YamlRelationRef = {
 export type YamlStoreInfo = {
   modelSlice?: { start: number; end: number };
   modelFile?: string;
+  fileRefs: YamlFileRef[];
   relationRefs: YamlRelationRef[];
 };
 
@@ -261,14 +268,25 @@ function extractModelSlice(yamlDoc: Document, text: string): { start: number; en
   return { start, end };
 }
 
+function collectFileRef(mapNode: unknown, field: string, text: string, refs: YamlFileRef[]): void {
+  if (!isMap(mapNode)) return;
+  const span = getScalarSpan(mapNode.get(field, true), text);
+  if (span) {
+    refs.push({ path: span.value, start: span.start, end: span.end });
+  }
+}
+
 export function getYamlStoreInfo(text: string): YamlStoreInfo {
   const yamlDoc = parseDocument(text, { keepSourceTokens: true });
-  if (!isMap(yamlDoc.contents)) return { relationRefs: [] };
+  if (!isMap(yamlDoc.contents)) return { fileRefs: [], relationRefs: [] };
 
   const modelSlice = extractModelSlice(yamlDoc, text);
   const modelFile = !yamlDoc.has("model") ? getStringField(yamlDoc.contents, "model_file") : undefined;
+  const fileRefs: YamlFileRef[] = [];
   const relationRefs: YamlRelationRef[] = [];
 
+  collectFileRef(yamlDoc.contents, "model_file", text, fileRefs);
+  collectFileRef(yamlDoc.contents, "tuple_file", text, fileRefs);
   collectTupleRelationRefs(yamlDoc.get("tuples", true), text, relationRefs);
 
   const testsNode = yamlDoc.get("tests", true);
@@ -276,6 +294,7 @@ export function getYamlStoreInfo(text: string): YamlStoreInfo {
     for (const testItem of testsNode.items) {
       if (!isMap(testItem)) continue;
 
+      collectFileRef(testItem, "tuple_file", text, fileRefs);
       collectTupleRelationRefs(testItem.get("tuples", true), text, relationRefs);
 
       const checks = testItem.get("check", true);
@@ -307,21 +326,15 @@ export function getYamlStoreInfo(text: string): YamlStoreInfo {
     }
   }
 
-  return { modelSlice, modelFile, relationRefs };
+  return { modelSlice, modelFile, fileRefs, relationRefs };
 }
 
-export type ModFileEntry = {
-  path: string;
-  start: number;
-  end: number;
-};
-
-export function getModFileEntries(text: string): ModFileEntry[] {
+export function getModFileEntries(text: string): YamlFileRef[] {
   const modDoc = parseDocument(text);
   if (!isMap(modDoc.contents)) return [];
   const contents = modDoc.get("contents", true);
   if (!isSeq(contents)) return [];
-  const entries: ModFileEntry[] = [];
+  const entries: YamlFileRef[] = [];
   for (const item of contents.items) {
     const span = getScalarSpan(item, text);
     if (span) {
