@@ -73,7 +73,8 @@
         ],
         "filenames": [
           "fga.mod"
-        ]
+        ],
+        "configuration": "./yaml.language-configuration.json"
       },
       {
         "id": "cel",

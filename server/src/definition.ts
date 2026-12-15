@@ -4,8 +4,8 @@ import OpenFGAParser from "@openfga/syntax-transformer/dist/gen/OpenFGAParser";
 import OpenFGAParserListener from "@openfga/syntax-transformer/dist/gen/OpenFGAParserListener";
 import { Hover, LocationLink, MarkupKind, Position, Range } from "vscode-languageserver";
 import { TextDocument } from "vscode-languageserver-textdocument";
-import { URI } from "vscode-uri";
-import { YamlRelationRef, YamlStoreInfo, getModFileContents, getYamlStoreInfo } from "./yaml-utils";
+import { URI, Utils } from "vscode-uri";
+import { YamlRelationRef, YamlStoreInfo, getModFileContents, getModFileEntries, getYamlStoreInfo } from "./yaml-utils";
 
 export type ReadExternalFile = (
   baseUri: URI,
@@ -18,13 +18,15 @@ type Declaration = {
   kind: "type" | "relation";
   name: string;
   ownerType?: string;
+  moduleName?: string;
+  isExtension?: boolean;
   selection: Span;
   range: Span;
 };
 type Relation = { declaration: Declaration; directTypes: string[] };
 type TypeDefinition = { declaration: Declaration; relations: Relation[] };
 type Reference =
-  | { kind: "type"; identifier: Identifier }
+  | { kind: "type"; identifier: Identifier; fromExtension?: boolean }
   | { kind: "relation"; identifier: Identifier; type: string; tupleset?: string };
 
 function identifier(context: antlr.ParserRuleContext | undefined | null, offsetDelta: number): Identifier | undefined {
@@ -63,17 +65,18 @@ function stripComments(source: string): string {
 }
 
 type TextSlice = { start: number; end: number };
-type TypeBlock = TextSlice & { typeName: string };
+type TypeBlock = TextSlice & { typeName: string; isExtension: boolean; moduleName?: string };
 
 const identifierPattern = "[A-Za-z_][A-Za-z0-9_-]*(?:[./][A-Za-z0-9_-]+)*";
-const typeHeaderPattern = new RegExp(`^\\s*(?:extend\\s+)?type\\s+(${identifierPattern})(?:\\s*//.*)?$`);
-const moduleHeaderPattern = new RegExp(`^\\s*module\\s+${identifierPattern}(?:\\s*//.*)?$`);
+const typeHeaderPattern = new RegExp(`^\\s*(extend\\s+)?type\\s+(${identifierPattern})(?:\\s*//.*)?$`);
+const moduleHeaderPattern = new RegExp(`^\\s*module\\s+(${identifierPattern})(?:\\s*//.*)?$`);
 const conditionHeaderPattern = /^\s*condition(?:\s|$)/;
 
 // Split into per-type slices so an incomplete `define` in one type does not cause ANTLR to consume the following `type` keyword.
 function typeBlocks(source: string): TypeBlock[] {
   const blocks: TypeBlock[] = [];
-  let current: { start: number; typeName: string } | undefined;
+  let current: { start: number; typeName: string; isExtension: boolean; moduleName?: string } | undefined;
+  let currentModule: string | undefined;
   let offset = 0;
 
   for (const line of source.match(/[^\r\n]*(?:\r\n|\r|\n|$)/g) ?? []) {
@@ -81,26 +84,37 @@ function typeBlocks(source: string): TypeBlock[] {
     const trimmed = line.trimEnd();
     if (conditionHeaderPattern.test(trimmed)) {
       if (current) {
-        blocks.push({ start: current.start, end: offset, typeName: current.typeName });
+        blocks.push({ ...current, end: offset });
         current = undefined;
       }
       break;
     }
     const typeMatch = typeHeaderPattern.exec(trimmed);
     if (typeMatch) {
-      if (current) blocks.push({ start: current.start, end: offset, typeName: current.typeName });
-      current = { start: offset, typeName: typeMatch[1] };
-    } else if (current && moduleHeaderPattern.test(trimmed)) {
-      blocks.push({ start: current.start, end: offset, typeName: current.typeName });
-      current = undefined;
+      if (current) blocks.push({ ...current, end: offset });
+      current = {
+        start: offset,
+        typeName: typeMatch[2],
+        isExtension: Boolean(typeMatch[1]),
+        moduleName: currentModule,
+      };
+    } else {
+      const moduleMatch = moduleHeaderPattern.exec(trimmed);
+      if (moduleMatch) {
+        if (current) {
+          blocks.push({ ...current, end: offset });
+          current = undefined;
+        }
+        currentModule = moduleMatch[1];
+      }
     }
     offset += line.length;
   }
-  if (current) blocks.push({ start: current.start, end: source.length, typeName: current.typeName });
+  if (current) blocks.push({ ...current, end: source.length });
   return blocks;
 }
 
-function parseBlock(source: string, block: TextSlice): { types: TypeDefinition[]; references: Reference[] } {
+function parseBlock(source: string, block: TypeBlock): { types: TypeDefinition[]; references: Reference[] } {
   const offsetDelta = block.start - 1;
   const lexer = new OpenFGALexer(
     new antlr.InputStream(`\n${source.slice(block.start, block.end)}`) as antlr.CharStream,
@@ -122,8 +136,21 @@ function parseBlock(source: string, block: TextSlice): { types: TypeDefinition[]
       return;
     }
     const selection = { start: name.start, end: name.end };
-    currentType = { declaration: { kind: "type", name: name.name, selection, range: selection }, relations: [] };
+    currentType = {
+      declaration: {
+        kind: "type",
+        name: name.name,
+        moduleName: block.moduleName,
+        isExtension: block.isExtension,
+        selection,
+        range: selection,
+      },
+      relations: [],
+    };
     types.push(currentType);
+    if (block.isExtension) {
+      references.push({ kind: "type", identifier: name, fromExtension: true });
+    }
   };
   listener.exitTypeDef = () => {
     currentType = undefined;
@@ -137,7 +164,14 @@ function parseBlock(source: string, block: TextSlice): { types: TypeDefinition[]
     const selection = { start: name.start, end: name.end };
     const range = declarationRange(source, context.DEFINE()?.symbol, context.stop ?? undefined, selection, offsetDelta);
     currentRelation = {
-      declaration: { kind: "relation", name: name.name, ownerType: currentType.declaration.name, selection, range },
+      declaration: {
+        kind: "relation",
+        name: name.name,
+        ownerType: currentType.declaration.name,
+        moduleName: block.moduleName,
+        selection,
+        range,
+      },
       directTypes: [],
     };
     currentType.relations.push(currentRelation);
@@ -189,7 +223,13 @@ type ResolvedTarget = {
 type SymbolResolution =
   | { status: "unhandled" }
   | { status: "suppressed" }
-  | { status: "resolved"; origin: Span; enclosingType?: string; targets: ResolvedTarget[] };
+  | {
+      status: "resolved";
+      origin: Span;
+      enclosingType?: string;
+      enclosingModule?: string;
+      targets: ResolvedTarget[];
+    };
 
 export type SymbolHoverResult = { handled: false } | { handled: true; hover?: Hover };
 
@@ -221,13 +261,80 @@ function shiftDeclaration(declaration: Declaration, baseOffset: number): Declara
   };
 }
 
-function resolveInDslSlice(
+type ScopedTypeDefinition = {
+  document: TextDocument;
+  baseOffset: number;
+  type: TypeDefinition;
+};
+
+type ParsedDslSource = {
+  document: TextDocument;
+  baseOffset: number;
+  source: string;
+  blocks: TypeBlock[];
+  parsedBlocks: Map<number, TypeDefinition[]>;
+};
+
+function getParsedTypesForNames(sources: ParsedDslSource[], names: Set<string>): ScopedTypeDefinition[] {
+  const result: ScopedTypeDefinition[] = [];
+  for (const item of sources) {
+    for (let i = 0; i < item.blocks.length; i++) {
+      if (!names.has(item.blocks[i].typeName)) continue;
+      let parsedTypes = item.parsedBlocks.get(i);
+      if (!parsedTypes) {
+        parsedTypes = parseBlock(item.source, item.blocks[i]).types;
+        item.parsedBlocks.set(i, parsedTypes);
+      }
+      for (const type of parsedTypes) {
+        result.push({ document: item.document, baseOffset: item.baseOffset, type });
+      }
+    }
+  }
+  return result;
+}
+
+async function loadSiblingModuleDocuments(
+  document: TextDocument,
+  readExternalFile: ReadExternalFile | undefined,
+): Promise<TextDocument[]> {
+  if (!readExternalFile) return [];
+  const fileUri = URI.parse(document.uri);
+  const normalizedFileUri = fileUri.toString();
+
+  let dir = Utils.dirname(fileUri);
+  for (;;) {
+    const loaded = await readExternalFile(Utils.joinPath(dir, "_"), "fga.mod");
+    if (loaded) {
+      const modulePaths = [...new Set(getModFileContents(loaded.document.getText()))];
+      const isMember = modulePaths.some(
+        (modulePath) => Utils.resolvePath(loaded.uri, "..", modulePath).toString() === normalizedFileUri,
+      );
+      if (isMember) {
+        const siblingPaths = modulePaths.filter(
+          (modulePath) => Utils.resolvePath(loaded.uri, "..", modulePath).toString() !== normalizedFileUri,
+        );
+        const siblingFiles = await Promise.all(
+          siblingPaths.map((modulePath) => readExternalFile(loaded.uri, modulePath)),
+        );
+        return siblingFiles
+          .filter((file): file is { uri: URI; document: TextDocument } => file !== undefined)
+          .map((file) => file.document);
+      }
+    }
+    const parent = Utils.dirname(dir);
+    if (parent.toString() === dir.toString()) return [];
+    dir = parent;
+  }
+}
+
+async function resolveInDslSlice(
   document: TextDocument,
   text: string,
   modelSlice: TextSlice,
   offset: number,
-  options: { inclusiveEnd: boolean; relationsOnly?: boolean },
-): SymbolResolution {
+  options: { inclusiveEnd: boolean; relationsOnly?: boolean; allowSiblingModules?: boolean },
+  readExternalFile?: ReadExternalFile,
+): Promise<SymbolResolution> {
   const baseOffset = modelSlice.start;
   const relativeOffset = offset - baseOffset;
   const source = stripComments(text.slice(modelSlice.start, modelSlice.end));
@@ -237,7 +344,8 @@ function resolveInDslSlice(
   );
   if (activeIndex < 0) return { status: "unhandled" };
 
-  const active = parseBlock(source, blocks[activeIndex]);
+  const activeBlock = blocks[activeIndex];
+  const active = parseBlock(source, activeBlock);
   const reference = active.references.find(({ identifier: name }) =>
     spanContains(name, relativeOffset, options.inclusiveEnd),
   );
@@ -252,42 +360,79 @@ function resolveInDslSlice(
     }
     return { status: "unhandled" };
   }
-  if (options.relationsOnly && reference.kind !== "relation") return { status: "suppressed" };
-
-  const types: TypeDefinition[] = [];
-  for (let i = 0; i < blocks.length; i++) {
-    const parsed = i === activeIndex ? active : parseBlock(source, blocks[i]);
-    types.push(...parsed.types);
+  if (options.relationsOnly && reference.kind !== "relation" && !activeBlock.moduleName) {
+    return { status: "suppressed" };
   }
 
-  let targets: Declaration[];
+  const parsedBlocks = new Map<number, TypeDefinition[]>([[activeIndex, active.types]]);
+  const dslSources: ParsedDslSource[] = [{ document, baseOffset, source, blocks, parsedBlocks }];
+
+  const findRelations = (typeNames: Set<string>, relationName: string) =>
+    getParsedTypesForNames(dslSources, typeNames).flatMap(
+      ({ document: targetDoc, baseOffset: targetBaseOffset, type }) =>
+        typeNames.has(type.declaration.name)
+          ? type.relations
+              .filter((relation) => relation.declaration.name === relationName)
+              .map((relation) => ({ document: targetDoc, baseOffset: targetBaseOffset, relation }))
+          : [],
+    );
+
+  const isResolvedLocally =
+    reference.kind === "type"
+      ? getParsedTypesForNames(dslSources, new Set([reference.identifier.name])).some(
+          ({ type }) => type.declaration.name === reference.identifier.name && !type.declaration.isExtension,
+        )
+      : !reference.tupleset && findRelations(new Set([reference.type]), reference.identifier.name).length > 0;
+
+  const isModularFile = Boolean(options.allowSiblingModules && (activeBlock.moduleName || activeBlock.isExtension));
+  if (isModularFile && !isResolvedLocally) {
+    const siblingDocs = await loadSiblingModuleDocuments(document, readExternalFile);
+    for (const siblingDoc of siblingDocs) {
+      const siblingSource = stripComments(siblingDoc.getText());
+      dslSources.push({
+        document: siblingDoc,
+        baseOffset: 0,
+        source: siblingSource,
+        blocks: typeBlocks(siblingSource),
+        parsedBlocks: new Map(),
+      });
+    }
+  }
+
+  let targets: ResolvedTarget[];
   if (reference.kind === "type") {
-    targets = types
-      .filter((type) => type.declaration.name === reference.identifier.name)
-      .map((type) => type.declaration);
+    const matching = getParsedTypesForNames(dslSources, new Set([reference.identifier.name])).filter(
+      ({ type }) => type.declaration.name === reference.identifier.name,
+    );
+    const baseDeclarations = matching.filter(({ type }) => !type.declaration.isExtension);
+    const chosen = baseDeclarations.length || reference.fromExtension ? baseDeclarations : matching;
+    targets = chosen.map(({ document: targetDoc, baseOffset: targetBaseOffset, type }) => ({
+      document: targetDoc,
+      declaration: shiftDeclaration(type.declaration, targetBaseOffset),
+    }));
   } else {
-    const relations = (type: string, name: string) =>
-      types
-        .filter((item) => item.declaration.name === type)
-        .flatMap((item) => item.relations)
-        .filter((item) => item.declaration.name === name);
-    const targetTypes = reference.tupleset
-      ? relations(reference.type, reference.tupleset).flatMap((relation) => relation.directTypes)
-      : [reference.type];
-    targets = targetTypes.flatMap((type) => relations(type, reference.identifier.name).map((item) => item.declaration));
+    const targetTypeNames = reference.tupleset
+      ? new Set(
+          findRelations(new Set([reference.type]), reference.tupleset).flatMap(({ relation }) => relation.directTypes),
+        )
+      : new Set([reference.type]);
+    targets = findRelations(targetTypeNames, reference.identifier.name).map(
+      ({ document: targetDoc, baseOffset: targetBaseOffset, relation }) => ({
+        document: targetDoc,
+        declaration: shiftDeclaration(relation.declaration, targetBaseOffset),
+      }),
+    );
   }
 
-  const unique = new Map<number, ResolvedTarget>();
+  const unique = new Map<string, ResolvedTarget>();
   for (const target of targets) {
-    unique.set(target.selection.start, {
-      document,
-      declaration: shiftDeclaration(target, baseOffset),
-    });
+    unique.set(`${target.document.uri}#${target.declaration.selection.start}`, target);
   }
   return {
     status: "resolved",
     origin: shiftSpan(reference.identifier, baseOffset),
     enclosingType: active.types[0]?.declaration.name,
+    enclosingModule: activeBlock.moduleName,
     targets: [...unique.values()],
   };
 }
@@ -396,13 +541,20 @@ async function resolveSymbol(
   if (document.languageId === "openfga") {
     const slice = { start: 0, end: text.length };
     if (!isInsideModelSlice(text, slice, offset, options.inclusiveEnd)) return { status: "unhandled" };
-    return resolveInDslSlice(document, text, slice, offset, options);
+    return resolveInDslSlice(
+      document,
+      text,
+      slice,
+      offset,
+      { ...options, allowSiblingModules: true },
+      readExternalFile,
+    );
   }
 
   if (document.languageId === "yaml-store-openfga") {
     const storeInfo = getCachedYamlStoreInfo(document, text);
     if (storeInfo.modelSlice && isInsideModelSlice(text, storeInfo.modelSlice, offset, options.inclusiveEnd)) {
-      return resolveInDslSlice(document, text, storeInfo.modelSlice, offset, options);
+      return resolveInDslSlice(document, text, storeInfo.modelSlice, offset, options, readExternalFile);
     }
     const yamlRef = storeInfo.relationRefs.find((ref) => spanContains(ref, offset, options.inclusiveEnd));
     if (yamlRef) {
@@ -418,6 +570,18 @@ export async function getDefinitionLocations(
   position: Position,
   readExternalFile?: ReadExternalFile,
 ): Promise<LocationLink[]> {
+  if (document.languageId === "mod-openfga") {
+    if (!readExternalFile) return [];
+    const offset = document.offsetAt(position);
+    const entry = getModFileEntries(document.getText()).find((item) => spanContains(item, offset, true));
+    if (!entry) return [];
+    const loaded = await readExternalFile(URI.parse(document.uri), entry.path);
+    if (!loaded) return [];
+    const originSelectionRange = toRange(document, entry);
+    const startOfFile = { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } };
+    return [LocationLink.create(loaded.uri.toString(), startOfFile, startOfFile, originSelectionRange)];
+  }
+
   const resolved = await resolveSymbol(document, position, { inclusiveEnd: true }, readExternalFile);
   if (resolved.status !== "resolved") return [];
 
@@ -465,6 +629,10 @@ function markdownCodeBlock(code: string): string {
   return `${fence}openfga\n${code}\n${fence}`;
 }
 
+function escapeMarkdownLabel(label: string): string {
+  return label.replace(/[\\_]/g, "\\$&");
+}
+
 export async function getSymbolHover(
   document: TextDocument,
   position: Position,
@@ -479,6 +647,28 @@ export async function getSymbolHover(
   if (resolved.status === "unhandled") return { handled: false };
   if (resolved.status === "suppressed" || !resolved.targets.length) return { handled: true };
 
+  if (resolved.targets[0].declaration.kind === "type") {
+    const crossModuleTargets = resolved.targets.filter(({ declaration: target }) =>
+      Boolean(resolved.enclosingModule && target.moduleName && target.moduleName !== resolved.enclosingModule),
+    );
+    if (!crossModuleTargets.length) return { handled: true };
+
+    const sections = crossModuleTargets.map(({ document: targetDoc, declaration: target }) => {
+      const link = targetLinkUri(targetDoc, target);
+      return `[module ${escapeMarkdownLabel(target.moduleName!)}](${link})`;
+    });
+    return {
+      handled: true,
+      hover: {
+        contents: {
+          kind: MarkupKind.Markdown,
+          value: sections.join("\n\n---\n\n"),
+        },
+        range: toRange(document, resolved.origin),
+      },
+    };
+  }
+
   const showOwnerType =
     resolved.targets.length > 1 ||
     resolved.targets.some(({ declaration: target }) => target.ownerType !== resolved.enclosingType);
@@ -487,8 +677,11 @@ export async function getSymbolHover(
     const snippet = markdownCodeBlock(formatHoverSnippet(targetDoc, toRange(targetDoc, target.range)));
     if (showOwnerType && target.ownerType) {
       const link = targetLinkUri(targetDoc, target);
-      const ownerType = target.ownerType.replace(/[\\_]/g, "\\$&");
-      return `[type ${ownerType}](${link})\n\n${snippet}`;
+      return `[type ${escapeMarkdownLabel(target.ownerType)}](${link})\n\n${snippet}`;
+    }
+    if (resolved.enclosingModule && target.moduleName && target.moduleName !== resolved.enclosingModule) {
+      const link = targetLinkUri(targetDoc, target);
+      return `[module ${escapeMarkdownLabel(target.moduleName)}](${link})\n\n${snippet}`;
     }
     return snippet;
   });

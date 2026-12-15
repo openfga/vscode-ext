@@ -505,4 +505,63 @@ suite("Document symbols", () => {
       )) ?? [];
     assert.strictEqual(missingLinks.length, 0);
   });
+
+  test("Navigates types, relations, and module paths across fga.mod files", async () => {
+    const coreUri = getDocUri("modular-models/model/core.fga");
+    const confluenceUri = getDocUri("modular-models/model/confluence.fga");
+    const projectsUri = getDocUri("modular-models/model/jira/projects.fga");
+    const ticketsUri = getDocUri("modular-models/model/jira/tickets.fga");
+    const modUri = getDocUri("modular-models/fga.mod");
+
+    const expectCrossFileDef = async (
+      uri: vscode.Uri,
+      line: number,
+      snippet: string,
+      targetUri: vscode.Uri,
+      targetLine: number,
+      expectedOrigin: string,
+      offset = 1,
+    ) => {
+      const col = doc.lineAt(line).text.indexOf(snippet);
+      assert.ok(col >= 0);
+      const links =
+        (await vscode.commands.executeCommand<vscode.LocationLink[]>(
+          "vscode.executeDefinitionProvider",
+          uri,
+          new vscode.Position(line, col + offset),
+        )) ?? [];
+      assert.strictEqual(links.length, 1);
+      assert.strictEqual(links[0].targetUri.toString(), targetUri.toString());
+      assert.strictEqual(links[0].targetSelectionRange?.start.line, targetLine);
+      assert.strictEqual(doc.getText(links[0].originSelectionRange), expectedOrigin);
+    };
+
+    await activate(confluenceUri);
+    await expectCrossFileDef(confluenceUri, 2, "organization", coreUri, 4, "organization");
+    await expectCrossFileDef(confluenceUri, 4, "member", coreUri, 6, "member");
+    await expectCrossFileDef(confluenceUri, 8, "[organization]", coreUri, 4, "organization", 2);
+    await expectCrossFileDef(confluenceUri, 9, "member", coreUri, 6, "member");
+    await expectCrossFileDef(confluenceUri, 9, "from organization", confluenceUri, 8, "organization", 6);
+    await expectCrossFileDef(confluenceUri, 13, "[space]", confluenceUri, 6, "space", 2);
+    await expectCrossFileDef(confluenceUri, 14, "user", coreUri, 2, "user");
+
+    await activate(ticketsUri);
+    await expectCrossFileDef(ticketsUri, 4, "[project]", projectsUri, 6, "project", 2);
+    await expectCrossFileDef(ticketsUri, 5, "user", coreUri, 2, "user");
+
+    await activate(modUri);
+    const modPathWord = doc.getWordRangeAtPosition(
+      new vscode.Position(4, doc.lineAt(4).text.indexOf("model/jira/tickets.fga") + "model".length),
+    );
+    assert.strictEqual(modPathWord ? doc.getText(modPathWord) : undefined, "model/jira/tickets.fga");
+    await expectCrossFileDef(modUri, 2, "model/core.fga", coreUri, 0, "model/core.fga");
+    await expectCrossFileDef(modUri, 4, "model/jira/tickets.fga", ticketsUri, 0, "model/jira/tickets.fga");
+    const nonPathLinks =
+      (await vscode.commands.executeCommand<vscode.LocationLink[]>(
+        "vscode.executeDefinitionProvider",
+        modUri,
+        new vscode.Position(0, 1),
+      )) ?? [];
+    assert.strictEqual(nonPathLinks.length, 0);
+  });
 });

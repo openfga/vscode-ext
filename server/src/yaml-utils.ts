@@ -310,18 +310,29 @@ export function getYamlStoreInfo(text: string): YamlStoreInfo {
   return { modelSlice, modelFile, relationRefs };
 }
 
-export function getModFileContents(text: string): string[] {
+export type ModFileEntry = {
+  path: string;
+  start: number;
+  end: number;
+};
+
+export function getModFileEntries(text: string): ModFileEntry[] {
   const modDoc = parseDocument(text);
   if (!isMap(modDoc.contents)) return [];
   const contents = modDoc.get("contents", true);
   if (!isSeq(contents)) return [];
-  const files: string[] = [];
+  const entries: ModFileEntry[] = [];
   for (const item of contents.items) {
-    if (isScalar(item) && typeof item.value === "string" && item.value.length > 0) {
-      files.push(item.value);
+    const span = getScalarSpan(item, text);
+    if (span) {
+      entries.push({ path: span.value, start: span.start, end: span.end });
     }
   }
-  return files;
+  return entries;
+}
+
+export function getModFileContents(text: string): string[] {
+  return getModFileEntries(text).map((entry) => entry.path);
 }
 
 export function getRangeFromToken(range: TokenRange | undefined | null, textDocument: TextDocument): Range {

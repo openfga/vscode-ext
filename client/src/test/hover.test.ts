@@ -369,6 +369,72 @@ suite("Should show hover", () => {
     assert.strictEqual(await externalHover(21, "can_view"), "```openfga\ndefine can_view: owner\n```");
   });
 
+  test("Displays cross-module hover links across fga.mod files", async () => {
+    const confluenceUri = getDocUri("modular-models/model/confluence.fga");
+    const ticketsUri = getDocUri("modular-models/model/jira/tickets.fga");
+
+    const hoverAt = async (uri: vscode.Uri, line: number, snippet: string, offset = 1) => {
+      const col = doc.lineAt(line).text.indexOf(snippet);
+      assert.ok(col >= 0);
+      return vscode.commands.executeCommand<vscode.Hover[]>(
+        "vscode.executeHoverProvider",
+        uri,
+        new vscode.Position(line, col + offset),
+      );
+    };
+
+    const hoverText = async (uri: vscode.Uri, line: number, snippet: string, offset = 1) => {
+      const hovers = await hoverAt(uri, line, snippet, offset);
+      assert.strictEqual(hovers.length, 1);
+      const content = hovers[0].contents[0];
+      assert.ok(content instanceof vscode.MarkdownString);
+      return content.value;
+    };
+
+    await activate(confluenceUri);
+
+    // Cross-module type references and `extend type` headers show clickable `[module <name>]` link
+    const extendHover = await hoverText(confluenceUri, 2, "organization");
+    assert.ok(extendHover.startsWith("[module core]("));
+    assert.ok(extendHover.includes("core.fga#L5,6)"));
+
+    const typeRefHover = await hoverText(confluenceUri, 8, "[organization]", 2);
+    assert.ok(typeRefHover.startsWith("[module core]("));
+    assert.ok(typeRefHover.includes("core.fga#L5,6)"));
+
+    const userRefHover = await hoverText(confluenceUri, 14, "user");
+    assert.ok(userRefHover.startsWith("[module core]("));
+    assert.ok(userRefHover.includes("core.fga#L3,6)"));
+
+    // Same-module type references stay silent
+    assert.strictEqual((await hoverAt(confluenceUri, 13, "[space]", 2)).length, 0);
+
+    // Cross-module inherited same-type relation shows `[module <name>]` link + snippet
+    const inheritedHover = await hoverText(confluenceUri, 4, "member");
+    assert.ok(inheritedHover.includes("[module core]("));
+    assert.ok(inheritedHover.includes("core.fga#L7,12)"));
+    assert.ok(inheritedHover.includes("```openfga\ndefine member: [user]\n```"));
+
+    // Cross-type `from` relation shows `[type <owner>]` link into the defining module file + snippet
+    const fromHover = await hoverText(confluenceUri, 9, "member");
+    assert.ok(fromHover.includes("[type organization]("));
+    assert.ok(fromHover.includes("core.fga#L7,12)"));
+    assert.ok(fromHover.includes("```openfga\ndefine member: [user]\n```"));
+
+    // Same-type, same-module relation shows snippet only
+    assert.strictEqual(
+      await hoverText(confluenceUri, 9, "from organization", 6),
+      "```openfga\ndefine organization: [organization]\n```",
+    );
+
+    // Cross-file type reference within the same module stays silent; different module shows `[module core]`
+    await activate(ticketsUri);
+    assert.strictEqual((await hoverAt(ticketsUri, 4, "[project]", 2)).length, 0);
+    const ticketUserHover = await hoverText(ticketsUri, 5, "user");
+    assert.ok(ticketUserHover.startsWith("[module core]("));
+    assert.ok(ticketUserHover.includes("core.fga#L3,6)"));
+  });
+
   test("Links to documentation without extra characters", async () => {
     await activate(docUri);
     const document = await vscode.workspace.openTextDocument(docUri);
