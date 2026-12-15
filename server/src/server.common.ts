@@ -392,7 +392,7 @@ export function startServer(connection: _Connection) {
 
   connection.onDefinition(({ textDocument, position }) => {
     const doc = documents.get(textDocument.uri);
-    return doc?.languageId === "openfga" ? getDefinitionLocations(doc, position) : [];
+    return doc ? getDefinitionLocations(doc, position) : [];
   });
 
   connection.onCodeAction((params: CodeActionParams) => {
@@ -447,11 +447,9 @@ export function startServer(connection: _Connection) {
       return;
     }
 
-    if (doc.languageId === "openfga") {
-      const symbolHover = getSymbolHover(doc, params.position);
-      if (symbolHover.handled) {
-        return symbolHover.hover;
-      }
+    const symbolHover = getSymbolHover(doc, params.position);
+    if (symbolHover.handled) {
+      return symbolHover.hover;
     }
 
     const range = getRangeOfWord(doc, params.position);

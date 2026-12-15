@@ -4,6 +4,7 @@ import OpenFGAParser from "@openfga/syntax-transformer/dist/gen/OpenFGAParser";
 import OpenFGAParserListener from "@openfga/syntax-transformer/dist/gen/OpenFGAParserListener";
 import { Hover, LocationLink, MarkupKind, Position, Range } from "vscode-languageserver";
 import { TextDocument } from "vscode-languageserver-textdocument";
+import { getYamlModelSlice } from "./yaml-utils";
 
 type Span = { start: number; end: number };
 type Identifier = Span & { name: string };
@@ -183,27 +184,61 @@ function spanContains(span: Span, offset: number, inclusiveEnd: boolean): boolea
   return span.start <= offset && (inclusiveEnd ? offset <= span.end : offset < span.end);
 }
 
+const yamlModelSliceCache = new WeakMap<
+  TextDocument,
+  { version: number; text: string; slice: TextSlice | undefined }
+>();
+
+function getModelSlice(document: TextDocument, text: string): TextSlice | undefined {
+  if (document.languageId === "openfga") {
+    return { start: 0, end: text.length };
+  }
+  if (document.languageId === "yaml-store-openfga") {
+    const cached = yamlModelSliceCache.get(document);
+    if (cached && cached.version === document.version && cached.text === text) {
+      return cached.slice;
+    }
+    const slice = getYamlModelSlice(text);
+    yamlModelSliceCache.set(document, { version: document.version, text, slice });
+    return slice;
+  }
+  return undefined;
+}
+
 function resolveSymbol(
   document: TextDocument,
   position: Position,
   options: { inclusiveEnd: boolean; relationsOnly?: boolean },
 ): SymbolResolution {
-  const source = stripComments(document.getText());
+  const text = document.getText();
+  const modelSlice = getModelSlice(document, text);
+  if (!modelSlice || modelSlice.start === modelSlice.end) return { status: "unhandled" };
+
   const offset = document.offsetAt(position);
+  const inclusiveEndAllowed = options.inclusiveEnd && !/\s/.test(text[modelSlice.end - 1]);
+  if (offset < modelSlice.start || (inclusiveEndAllowed ? offset > modelSlice.end : offset >= modelSlice.end)) {
+    return { status: "unhandled" };
+  }
+
+  const baseOffset = modelSlice.start;
+  const relativeOffset = offset - baseOffset;
+  const source = stripComments(text.slice(modelSlice.start, modelSlice.end));
   const blocks = typeBlocks(source);
   const activeIndex = blocks.findIndex(
-    (block) => block.start <= offset && (offset < block.end || block.end === source.length),
+    (block) => block.start <= relativeOffset && (relativeOffset < block.end || block.end === source.length),
   );
   if (activeIndex < 0) return { status: "unhandled" };
 
   const active = parseBlock(source, blocks[activeIndex]);
-  const reference = active.references.find(({ identifier: name }) => spanContains(name, offset, options.inclusiveEnd));
+  const reference = active.references.find(({ identifier: name }) =>
+    spanContains(name, relativeOffset, options.inclusiveEnd),
+  );
   if (!reference) {
     if (options.relationsOnly) {
       const onDeclaration = active.types.some(
         (type) =>
-          spanContains(type.declaration.selection, offset, false) ||
-          type.relations.some((relation) => spanContains(relation.declaration.selection, offset, false)),
+          spanContains(type.declaration.selection, relativeOffset, false) ||
+          type.relations.some((relation) => spanContains(relation.declaration.selection, relativeOffset, false)),
       );
       if (onDeclaration) return { status: "suppressed" };
     }
@@ -234,11 +269,18 @@ function resolveSymbol(
     targets = targetTypes.flatMap((type) => relations(type, reference.identifier.name).map((item) => item.declaration));
   }
 
+  const shiftSpan = (span: Span): Span => ({ start: span.start + baseOffset, end: span.end + baseOffset });
   const unique = new Map<number, Declaration>();
-  for (const target of targets) unique.set(target.selection.start, target);
+  for (const target of targets) {
+    unique.set(target.selection.start, {
+      ...target,
+      selection: shiftSpan(target.selection),
+      range: shiftSpan(target.range),
+    });
+  }
   return {
     status: "resolved",
-    origin: reference.identifier,
+    origin: shiftSpan(reference.identifier),
     enclosingType: active.types[0]?.declaration.name,
     targets: [...unique.values()],
   };

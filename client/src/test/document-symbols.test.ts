@@ -234,4 +234,157 @@ suite("Document symbols", () => {
       await vscode.window.activeTextEditor!.edit((edit) => edit.setEndOfLine(eol));
     }
   });
+
+  test("Navigates type and relation references inside .fga.yaml model section", async () => {
+    const yamlUri = getDocUri("diagnostics/diagnostics.fga.yaml");
+    await activate(yamlUri);
+    const original = doc.getText();
+    const eol = doc.eol;
+    try {
+      await setTestContent(
+        [
+          "---",
+          "name: Store Name",
+          "model: |",
+          "  model",
+          "    schema 1.1",
+          "  type user",
+          "  type team",
+          "    relations",
+          "      define member: [user]",
+          "      define viewer: [user]",
+          "  type document",
+          "    relations",
+          "      define member: [team#member]",
+          "      define parent: [team]",
+          "      define viewer: [user]",
+          "      define can_delete: member or viewer",
+          "      define can_create: can_delete or viewer from parent",
+          "tuples:",
+          "  - user: team:1",
+          "    relation: parent",
+          "    object: document:1",
+          "tests:",
+          "  - name: test-1",
+          "    check:",
+          "      - user: user:anne",
+          "        object: document:1",
+          "        assertions:",
+          "          can_create: true",
+        ].join("\n"),
+      );
+
+      async function definition(line: number, word: string, charOffset = 1) {
+        const text = doc.lineAt(line).text;
+        const index = text.indexOf(word);
+        assert.ok(index >= 0);
+        return (
+          (await vscode.commands.executeCommand<vscode.LocationLink[]>(
+            "vscode.executeDefinitionProvider",
+            yamlUri,
+            new vscode.Position(line, index + charOffset),
+          )) ?? []
+        );
+      }
+
+      async function expectDefinition(
+        line: number,
+        word: string,
+        targetLine: number,
+        targetName: string,
+        charOffset = 1,
+      ) {
+        const links = await definition(line, word, charOffset);
+        assert.strictEqual(links.length, 1);
+        const link = links[0];
+        assert.strictEqual(link.targetUri.toString(), yamlUri.toString());
+        assert.ok(link.originSelectionRange);
+        assert.ok(link.targetSelectionRange);
+        assert.ok(link.targetRange.contains(link.targetSelectionRange));
+        assert.ok(link.targetRange.isEmpty);
+        assert.ok(link.targetSelectionRange.isEmpty);
+        assert.strictEqual(link.targetSelectionRange.start.line, targetLine);
+        const targetStart = link.targetSelectionRange.start;
+        assert.strictEqual(
+          doc.getText(new vscode.Range(targetStart, targetStart.translate(0, targetName.length))),
+          targetName,
+        );
+        assert.strictEqual(doc.getText(link.originSelectionRange), targetName);
+      }
+
+      assert.strictEqual((await definition(5, "user")).length, 0);
+      assert.strictEqual((await definition(8, "member:")).length, 0);
+      await expectDefinition(8, "user", 5, "user");
+      await expectDefinition(8, "user", 5, "user", "user".length);
+      await expectDefinition(12, "team", 6, "team");
+      await expectDefinition(12, "member]", 8, "member");
+      await expectDefinition(15, "member", 12, "member");
+      await expectDefinition(15, "viewer", 14, "viewer");
+      await expectDefinition(16, ": can_delete", 15, "can_delete", 3);
+      await expectDefinition(16, "viewer", 9, "viewer");
+      await expectDefinition(16, "parent", 13, "parent");
+
+      const activeEditor = vscode.window.activeTextEditor!;
+      const navCol = doc.lineAt(16).text.indexOf("viewer") + 1;
+      activeEditor.selection = new vscode.Selection(16, navCol, 16, navCol);
+      await vscode.commands.executeCommand("editor.action.revealDefinition");
+      assert.strictEqual(activeEditor.selection.active.line, 9);
+      assert.strictEqual(activeEditor.selection.active.character, doc.lineAt(9).text.indexOf("viewer"));
+
+      // Positions outside the model block scalar do not resolve
+      assert.strictEqual((await definition(2, "model")).length, 0);
+      assert.strictEqual((await definition(17, "tuples", 0)).length, 0);
+      assert.strictEqual((await definition(18, "team")).length, 0);
+      assert.strictEqual((await definition(19, "parent")).length, 0);
+      assert.strictEqual((await definition(20, "document")).length, 0);
+      assert.strictEqual((await definition(27, "can_create")).length, 0);
+
+      // Custom indentation, chomping indicator, comments, CRLF, extended identifiers, and EOF without newline
+      await vscode.window.activeTextEditor!.edit((edit) => edit.setEndOfLine(vscode.EndOfLine.CRLF));
+      await setTestContent(
+        [
+          "name: Custom Indent",
+          "model: |- # inline comment",
+          "    model",
+          "      schema 1.1",
+          "    # comment with emoji: \u{1f9ea}",
+          "    type user-group// trailing comment",
+          "    type company/team",
+          "      relations",
+          "        define can.read: [user-group]",
+          "    type my.doc",
+          "      relations",
+          "        define parent: [company/team]",
+          "        define can.write: can.read from parent",
+        ].join("\n"),
+      );
+      const wordAt = (line: number, snippet: string, offset: number) => {
+        const col = doc.lineAt(line).text.indexOf(snippet) + offset;
+        const range = doc.getWordRangeAtPosition(new vscode.Position(line, col));
+        return range ? doc.getText(range) : undefined;
+      };
+      assert.strictEqual(wordAt(8, "user-group", 4), "user-group");
+      assert.strictEqual(wordAt(11, "company/team", 7), "company/team");
+      assert.strictEqual(wordAt(12, "can.read", 3), "can.read");
+
+      await expectDefinition(8, "[user-group", 5, "user-group", 5);
+      await expectDefinition(11, "[company/team]", 6, "company/team", 8);
+      await expectDefinition(12, ": can.read", 8, "can.read", 5);
+      await expectDefinition(12, "from parent", 11, "parent", "from parent".length);
+    } finally {
+      await setTestContent(original);
+      await vscode.window.activeTextEditor!.edit((edit) => edit.setEndOfLine(eol));
+    }
+
+    // Files using model_file instead of an inline model block return no definitions
+    const modelFileUri = getDocUri("diagnostics/model-file-diagnsotic.openfga.yaml");
+    await activate(modelFileUri);
+    const modelFileLinks =
+      (await vscode.commands.executeCommand<vscode.LocationLink[]>(
+        "vscode.executeDefinitionProvider",
+        modelFileUri,
+        new vscode.Position(14, doc.lineAt(14).text.indexOf("owner") + 1),
+      )) ?? [];
+    assert.strictEqual(modelFileLinks.length, 0);
+  });
 });

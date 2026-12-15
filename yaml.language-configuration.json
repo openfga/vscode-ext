@@ -1,4 +1,8 @@
 {
+  // Include `.`, `-`, and `/` inside OpenFGA extended identifiers (e.g. `can.read`, `user-group`,
+  // `user--group`, `user-`, `company/team`) so VS Code treats the full name as one word for
+  // Cmd/Ctrl-click Go to Definition and word selection inside the embedded `model` block.
+  "wordPattern": "[A-Za-z_][A-Za-z0-9_-]*(?:[./][A-Za-z0-9_-]+)*|-?\\d+(?:\\.\\d+)?",
   "comments": {
     "lineComment": "#"
   }

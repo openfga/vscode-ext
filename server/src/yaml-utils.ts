@@ -1,6 +1,17 @@
 import { Range, Position, Diagnostic, DiagnosticSeverity } from "vscode-languageserver";
 
-import { Document, LineCounter, Node, Range as TokenRange, isMap, isPair, isScalar, isSeq } from "yaml";
+import {
+  Document,
+  LineCounter,
+  Node,
+  Range as TokenRange,
+  Scalar,
+  isMap,
+  isPair,
+  isScalar,
+  isSeq,
+  parseDocument,
+} from "yaml";
 import type { CST } from "yaml";
 import { ErrorObject, ValidateFunction } from "ajv";
 import { transformer, validator } from "@openfga/syntax-transformer";
@@ -167,6 +178,24 @@ export function getTooManyTuplesException(range: TokenRange, textDocument: TextD
     severity: DiagnosticSeverity.Warning,
     range: getRangeFromToken(range, textDocument),
   };
+}
+
+export function getYamlModelSlice(text: string): { start: number; end: number } | undefined {
+  const yamlDoc = parseDocument(text, { keepSourceTokens: true });
+  if (!isMap(yamlDoc.contents)) return undefined;
+
+  const modelNode = yamlDoc.get("model", true);
+  if (!isScalar(modelNode) || modelNode.type !== Scalar.BLOCK_LITERAL) return undefined;
+
+  const srcToken = modelNode.srcToken;
+  if (!srcToken || srcToken.type !== "block-scalar" || !modelNode.range) return undefined;
+
+  const end = modelNode.range[1];
+  const start = end - srcToken.source.length;
+  if (start < 0 || start > end || end > text.length) return undefined;
+  if (text.slice(start, end) !== srcToken.source) return undefined;
+
+  return { start, end };
 }
 
 export function getRangeFromToken(range: TokenRange | undefined | null, textDocument: TextDocument): Range {

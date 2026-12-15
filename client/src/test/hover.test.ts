@@ -174,6 +174,140 @@ suite("Should show hover", () => {
     }
   });
 
+  test("Displays relation definitions on hover inside .fga.yaml model section", async () => {
+    const yamlUri = getDocUri("diagnostics/diagnostics.fga.yaml");
+    await activate(yamlUri);
+    const original = doc.getText();
+    try {
+      const hoverValue = async (line: number, snippet: string, offset = 1) => {
+        const text = doc.lineAt(line).text;
+        const col = text.indexOf(snippet);
+        assert.ok(col >= 0);
+        const hovers = await vscode.commands.executeCommand<vscode.Hover[]>(
+          "vscode.executeHoverProvider",
+          yamlUri,
+          new vscode.Position(line, col + offset),
+        );
+        assert.strictEqual(hovers.length, 1);
+        const content = hovers[0].contents[0];
+        assert.ok(content instanceof vscode.MarkdownString);
+        return content.value;
+      };
+
+      await setTestContent(
+        [
+          "---",
+          "name: Store Name",
+          "model: |",
+          "  model",
+          "    schema 1.1",
+          "  type user",
+          "  type folder",
+          "    relations",
+          "      define viewer: [user]",
+          "  type organization",
+          "    relations",
+          "      define viewer: [user] or admin",
+          "      define admin: [user]",
+          "  type document",
+          "    relations",
+          "      define owner: [organization]",
+          "      define parent: [folder, organization]",
+          "      define multi: [",
+          "        user",
+          "      ]",
+          "      define can_view: owner or multi or viewer from parent",
+          "tuples:",
+          "  - user: user:anne",
+          "    relation: owner",
+          "    object: document:1",
+          "tests:",
+          "  - name: test-1",
+          "    check:",
+          "      - user: user:anne",
+          "        object: document:1",
+          "        assertions:",
+          "          can_view: true",
+        ].join("\n"),
+      );
+
+      // Declaration names and type references do not show a hover
+      for (const [line, snippet, offset] of [
+        [6, "folder", 1],
+        [15, "owner", 1],
+        [15, "[organization]", 2],
+      ] as const) {
+        const hovers = await vscode.commands.executeCommand<vscode.Hover[]>(
+          "vscode.executeHoverProvider",
+          yamlUri,
+          new vscode.Position(line, doc.lineAt(line).text.indexOf(snippet) + offset),
+        );
+        assert.strictEqual(hovers.length, 0);
+      }
+
+      // Same-type and multi-line relation snippets are dedented cleanly
+      assert.strictEqual(await hoverValue(20, "owner"), "```openfga\ndefine owner: [organization]\n```");
+      assert.strictEqual(await hoverValue(20, "multi"), "```openfga\ndefine multi: [\n  user\n]\n```");
+
+      // Multi-type `from` relation hover links to exact 1-based lines and columns in the .fga.yaml file
+      const multiHover = await hoverValue(20, "viewer");
+      assert.ok(multiHover.includes("[type folder]("));
+      assert.ok(multiHover.includes("#L9,14)"));
+      assert.ok(multiHover.includes("define viewer: [user]"));
+      assert.ok(multiHover.includes("\n\n---\n\n"));
+      assert.ok(multiHover.includes("[type organization]("));
+      assert.ok(multiHover.includes("#L12,14)"));
+      assert.ok(multiHover.includes("define viewer: [user] or admin"));
+
+      // Keywords inside `model` still fall back to keyword documentation
+      assert.ok((await hoverValue(20, "from")).startsWith("**from**"));
+
+      // Positions outside `model` do not show relation hovers
+      for (const [line, snippet] of [
+        [23, "owner"],
+        [31, "can_view"],
+      ] as const) {
+        const hovers = await vscode.commands.executeCommand<vscode.Hover[]>(
+          "vscode.executeHoverProvider",
+          yamlUri,
+          new vscode.Position(line, doc.lineAt(line).text.indexOf(snippet) + 1),
+        );
+        assert.strictEqual(hovers.length, 0);
+      }
+
+      // Keyword-named type references and declarations suppress keyword hover fallback inside `model`
+      await setTestContent(
+        [
+          "model: |",
+          "  model",
+          "    schema 1.1",
+          "  type schema",
+          "  type type",
+          "  type doc",
+          "    relations",
+          "      define schema: [schema, type]",
+        ].join("\n"),
+      );
+      for (const [line, snippet, offset] of [
+        [3, "schema", 1],
+        [7, "schema:", 1],
+        [7, "[schema", 2],
+        [7, ", type]", 3],
+      ] as const) {
+        const hovers = await vscode.commands.executeCommand<vscode.Hover[]>(
+          "vscode.executeHoverProvider",
+          yamlUri,
+          new vscode.Position(line, doc.lineAt(line).text.indexOf(snippet) + offset),
+        );
+        assert.strictEqual(hovers.length, 0);
+      }
+      assert.ok((await hoverValue(3, "type")).startsWith("**type**"));
+      assert.ok((await hoverValue(7, "define")).startsWith("**define**"));
+    } finally {
+      await setTestContent(original);
+    }
+  });
+
   test("Links to documentation without extra characters", async () => {
     await activate(docUri);
     const document = await vscode.workspace.openTextDocument(docUri);
