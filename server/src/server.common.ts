@@ -14,6 +14,9 @@ import {
   DocumentUri,
   DocumentDiagnosticReport,
   DocumentDiagnosticParams,
+  DefinitionParams,
+  Location,
+  Range,
 } from "vscode-languageserver";
 
 import { TextDocument } from "vscode-languageserver-textdocument";
@@ -35,6 +38,7 @@ import {
 import { getRangeOfWord } from "./helpers";
 import { createDiagnostics } from "./dsl-utils";
 import { getDocumentSymbols } from "./document-symbols";
+import { getDefinitionRange, getInlineYamlModelDefinition } from "./definition";
 import { URI } from "vscode-uri";
 
 import { clientUtils } from "./client-utils";
@@ -72,6 +76,7 @@ export function startServer(connection: _Connection) {
     const result: InitializeResult = {
       capabilities: {
         textDocumentSync: TextDocumentSyncKind.Incremental,
+        definitionProvider: true,
         hoverProvider: true,
         documentSymbolProvider: true,
         codeActionProvider: true,
@@ -386,6 +391,27 @@ export function startServer(connection: _Connection) {
   connection.onDocumentSymbol(({ textDocument }) => {
     const doc = documents.get(textDocument.uri);
     return doc?.languageId === "openfga" ? getDocumentSymbols(doc.getText()) : [];
+  });
+
+  connection.onDefinition((params: DefinitionParams): Location | undefined => {
+    const doc = documents.get(params.textDocument.uri);
+    if (!doc) return undefined;
+
+    const fileName = doc.uri.substring(doc.uri.lastIndexOf("/") + 1);
+    if (fileName.match(/\.(fga|openfga)$/)) {
+      const definition = getDefinitionRange(doc.getText(), doc.offsetAt(params.position));
+      if (!definition) return undefined;
+      return Location.create(
+        doc.uri,
+        Range.create(doc.positionAt(definition.start), doc.positionAt(definition.end)),
+      );
+    }
+
+    if (fileName.match(/\.(fga|openfga)\.yaml$/)) {
+      const range = getInlineYamlModelDefinition(doc.getText(), params.position);
+      return range ? Location.create(doc.uri, range) : undefined;
+    }
+    return undefined;
   });
 
   connection.onCodeAction((params: CodeActionParams) => {
