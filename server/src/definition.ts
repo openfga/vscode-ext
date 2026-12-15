@@ -228,10 +228,13 @@ export function getDefinitionLocations(document: TextDocument, position: Positio
 
   const originSelectionRange = toRange(document, resolved.origin);
   return resolved.targets.map((target) => {
-    const selectionRange = toRange(document, target.selection);
-    // Collapse targetRange so VS Code does not render a Ctrl/Cmd-hover preview alongside onHover.
-    const emptyTargetRange = { start: selectionRange.start, end: selectionRange.start };
-    return LocationLink.create(document.uri, emptyTargetRange, selectionRange, originSelectionRange);
+    const targetStart = document.positionAt(target.selection.start);
+    // Use a collapsed range at the declaration start for both targetRange and targetSelectionRange.
+    // VS Code renders any non-empty targetRange as a Ctrl/Cmd-hover code preview, which duplicates
+    // relation hovers and shows unwanted previews for types. Collapsing both preserves the LocationLink
+    // containment contract (targetRange contains targetSelectionRange) while keeping Ctrl/Cmd-click navigation.
+    const collapsedTarget = { start: targetStart, end: targetStart };
+    return LocationLink.create(document.uri, collapsedTarget, collapsedTarget, originSelectionRange);
   });
 }
 

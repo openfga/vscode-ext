@@ -135,10 +135,15 @@ suite("Document symbols", () => {
         assert.strictEqual(link.targetUri.toString(), uri.toString());
         assert.ok(link.originSelectionRange);
         assert.ok(link.targetSelectionRange);
+        assert.ok(link.targetRange.contains(link.targetSelectionRange));
         assert.ok(link.targetRange.isEmpty);
-        assert.ok(link.targetRange.start.isEqual(link.targetSelectionRange.start));
+        assert.ok(link.targetSelectionRange.isEmpty);
         assert.strictEqual(link.targetSelectionRange.start.line, targetLine);
-        assert.strictEqual(doc.getText(link.targetSelectionRange), targetName);
+        const targetStart = link.targetSelectionRange.start;
+        assert.strictEqual(
+          doc.getText(new vscode.Range(targetStart, targetStart.translate(0, targetName.length))),
+          targetName,
+        );
         assert.strictEqual(doc.getText(link.originSelectionRange), targetName);
       }
 
