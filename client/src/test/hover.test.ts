@@ -147,6 +147,28 @@ suite("Should show hover", () => {
       // Actual `type` and `define` keywords still show keyword documentation
       assert.ok((await hoverValue(multiUri, 2, "type")).startsWith("**type**"));
       assert.ok((await hoverValue(multiUri, 6, "define")).startsWith("**define**"));
+
+      // Underscores in linked type names render literally rather than as Markdown emphasis
+      await setTestContent(
+        [
+          "model",
+          "  schema 1.1",
+          "type user",
+          "type _team_",
+          "  relations",
+          "    define viewer: [user]",
+          "type __team__",
+          "  relations",
+          "    define viewer: [user]",
+          "type document",
+          "  relations",
+          "    define parent: [_team_, __team__]",
+          "    define can_view: viewer from parent",
+        ].join("\n"),
+      );
+      const underscoreHover = await hoverValue(multiUri, 12, "viewer");
+      assert.ok(underscoreHover.includes("[type \\_team\\_]("));
+      assert.ok(underscoreHover.includes("[type \\_\\_team\\_\\_]("));
     } finally {
       await setTestContent(original);
     }

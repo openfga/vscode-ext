@@ -304,7 +304,8 @@ export function getSymbolHover(document: TextDocument, position: Position): Symb
     const snippet = markdownCodeBlock(formatHoverSnippet(document, toRange(document, target.range)));
     if (showOwnerType && target.ownerType) {
       const link = targetLinkUri(document, target);
-      return `[type ${target.ownerType}](${link})\n\n${snippet}`;
+      const ownerType = target.ownerType.replace(/_/g, "\\_");
+      return `[type ${ownerType}](${link})\n\n${snippet}`;
     }
     return snippet;
   });
