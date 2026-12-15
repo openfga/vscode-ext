@@ -174,18 +174,18 @@ suite("Should show hover", () => {
     }
   });
 
-  test("Displays relation definitions on hover inside .fga.yaml model section", async () => {
+  test("Displays relation definitions on hover inside .fga.yaml files", async () => {
     const yamlUri = getDocUri("diagnostics/diagnostics.fga.yaml");
     await activate(yamlUri);
     const original = doc.getText();
     try {
-      const hoverValue = async (line: number, snippet: string, offset = 1) => {
+      const hoverValue = async (uri: vscode.Uri, line: number, snippet: string, offset = 1) => {
         const text = doc.lineAt(line).text;
         const col = text.indexOf(snippet);
         assert.ok(col >= 0);
         const hovers = await vscode.commands.executeCommand<vscode.Hover[]>(
           "vscode.executeHoverProvider",
-          yamlUri,
+          uri,
           new vscode.Position(line, col + offset),
         );
         assert.strictEqual(hovers.length, 1);
@@ -223,11 +223,30 @@ suite("Should show hover", () => {
           "    object: document:1",
           "tests:",
           "  - name: test-1",
+          "    tuples:",
+          "      - user: user:anne",
+          "        relation: admin",
+          "        object: organization:acme",
           "    check:",
           "      - user: user:anne",
           "        object: document:1",
           "        assertions:",
           "          can_view: true",
+          "          from: false",
+          "    list_objects:",
+          "      - user: user:anne",
+          "        type: folder",
+          "        assertions:",
+          "          viewer:",
+          "            - folder:1",
+          "    list_users:",
+          "      - object: organization:acme",
+          "        user_filter:",
+          "          - type: user",
+          "        assertions:",
+          "          viewer:",
+          "            users:",
+          "              - user:anne",
         ].join("\n"),
       );
 
@@ -246,11 +265,11 @@ suite("Should show hover", () => {
       }
 
       // Same-type and multi-line relation snippets are dedented cleanly
-      assert.strictEqual(await hoverValue(20, "owner"), "```openfga\ndefine owner: [organization]\n```");
-      assert.strictEqual(await hoverValue(20, "multi"), "```openfga\ndefine multi: [\n  user\n]\n```");
+      assert.strictEqual(await hoverValue(yamlUri, 20, "owner"), "```openfga\ndefine owner: [organization]\n```");
+      assert.strictEqual(await hoverValue(yamlUri, 20, "multi"), "```openfga\ndefine multi: [\n  user\n]\n```");
 
       // Multi-type `from` relation hover links to exact 1-based lines and columns in the .fga.yaml file
-      const multiHover = await hoverValue(20, "viewer");
+      const multiHover = await hoverValue(yamlUri, 20, "viewer");
       assert.ok(multiHover.includes("[type folder]("));
       assert.ok(multiHover.includes("#L9,14)"));
       assert.ok(multiHover.includes("define viewer: [user]"));
@@ -260,20 +279,26 @@ suite("Should show hover", () => {
       assert.ok(multiHover.includes("define viewer: [user] or admin"));
 
       // Keywords inside `model` still fall back to keyword documentation
-      assert.ok((await hoverValue(20, "from")).startsWith("**from**"));
+      assert.ok((await hoverValue(yamlUri, 20, "from")).startsWith("**from**"));
 
-      // Positions outside `model` do not show relation hovers
-      for (const [line, snippet] of [
-        [23, "owner"],
-        [31, "can_view"],
-      ] as const) {
-        const hovers = await vscode.commands.executeCommand<vscode.Hover[]>(
-          "vscode.executeHoverProvider",
-          yamlUri,
-          new vscode.Position(line, doc.lineAt(line).text.indexOf(snippet) + 1),
-        );
-        assert.strictEqual(hovers.length, 0);
-      }
+      // Tuples and test assertions show the relation snippet directly without a redundant type header
+      assert.strictEqual(await hoverValue(yamlUri, 23, "owner"), "```openfga\ndefine owner: [organization]\n```");
+      assert.strictEqual(await hoverValue(yamlUri, 29, "admin"), "```openfga\ndefine admin: [user]\n```");
+      assert.strictEqual(
+        await hoverValue(yamlUri, 35, "can_view"),
+        "```openfga\ndefine can_view: owner or multi or viewer from parent\n```",
+      );
+
+      // Undefined keyword-named assertion suppresses keyword hover fallback
+      const undefinedKeywordAssertion = await vscode.commands.executeCommand<vscode.Hover[]>(
+        "vscode.executeHoverProvider",
+        yamlUri,
+        new vscode.Position(36, doc.lineAt(36).text.indexOf("from") + 1),
+      );
+      assert.strictEqual(undefinedKeywordAssertion.length, 0);
+
+      assert.strictEqual(await hoverValue(yamlUri, 41, "viewer"), "```openfga\ndefine viewer: [user]\n```");
+      assert.strictEqual(await hoverValue(yamlUri, 48, "viewer"), "```openfga\ndefine viewer: [user] or admin\n```");
 
       // Keyword-named type references and declarations suppress keyword hover fallback inside `model`
       await setTestContent(
@@ -301,11 +326,47 @@ suite("Should show hover", () => {
         );
         assert.strictEqual(hovers.length, 0);
       }
-      assert.ok((await hoverValue(3, "type")).startsWith("**type**"));
-      assert.ok((await hoverValue(7, "define")).startsWith("**define**"));
+      assert.ok((await hoverValue(yamlUri, 3, "type")).startsWith("**type**"));
+      assert.ok((await hoverValue(yamlUri, 7, "define")).startsWith("**define**"));
+
+      // External modular model via `model_file: ../modular-models/fga.mod`
+      await setTestContent(
+        [
+          "model_file: ../modular-models/fga.mod",
+          "tests:",
+          "  - check:",
+          "      - user: user:anne",
+          "        object: organization:acme",
+          "        assertions:",
+          "          can_create_page: true",
+        ].join("\n"),
+      );
+      assert.strictEqual(
+        await hoverValue(yamlUri, 6, "can_create_page"),
+        "```openfga\ndefine can_create_page: member\n```",
+      );
     } finally {
       await setTestContent(original);
     }
+
+    // External single-file `.fga` via `model_file:` shows relation hover snippets
+    const modelFileUri = getDocUri("diagnostics/model-file-diagnsotic.openfga.yaml");
+    await activate(modelFileUri);
+    const externalHover = async (line: number, snippet: string) => {
+      const col = doc.lineAt(line).text.indexOf(snippet);
+      assert.ok(col >= 0);
+      const hovers = await vscode.commands.executeCommand<vscode.Hover[]>(
+        "vscode.executeHoverProvider",
+        modelFileUri,
+        new vscode.Position(line, col + 1),
+      );
+      assert.strictEqual(hovers.length, 1);
+      const content = hovers[0].contents[0];
+      assert.ok(content instanceof vscode.MarkdownString);
+      return content.value;
+    };
+    assert.strictEqual(await externalHover(7, "parent"), "```openfga\ndefine parent: [folder]\n```");
+    assert.strictEqual(await externalHover(21, "can_view"), "```openfga\ndefine can_view: owner\n```");
   });
 
   test("Links to documentation without extra characters", async () => {

@@ -35,8 +35,8 @@ import {
 import { getRangeOfWord } from "./helpers";
 import { createDiagnostics } from "./dsl-utils";
 import { getDocumentSymbols } from "./document-symbols";
-import { getDefinitionLocations, getSymbolHover } from "./definition";
-import { URI } from "vscode-uri";
+import { ReadExternalFile, getDefinitionLocations, getSymbolHover } from "./definition";
+import { URI, Utils } from "vscode-uri";
 
 import { clientUtils } from "./client-utils";
 import { AuthorizationModel } from "@openfga/sdk";
@@ -385,14 +385,31 @@ export function startServer(connection: _Connection) {
     return { items: [], kind: "full" };
   });
 
+  const readExternalFile: ReadExternalFile = async (baseUri, relativePath) => {
+    const uri = Utils.resolvePath(baseUri, "..", relativePath);
+    const openDoc = documents.get(uri.toString());
+    if (openDoc) {
+      return { uri, document: openDoc };
+    }
+    try {
+      const result = await clientRequests.getFileContents(baseUri, relativePath);
+      return {
+        uri: result.uri,
+        document: TextDocument.create(result.uri.toString(), "openfga", 0, result.contents),
+      };
+    } catch {
+      return undefined;
+    }
+  };
+
   connection.onDocumentSymbol(({ textDocument }) => {
     const doc = documents.get(textDocument.uri);
     return doc?.languageId === "openfga" ? getDocumentSymbols(doc.getText()) : [];
   });
 
-  connection.onDefinition(({ textDocument, position }) => {
+  connection.onDefinition(async ({ textDocument, position }) => {
     const doc = documents.get(textDocument.uri);
-    return doc ? getDefinitionLocations(doc, position) : [];
+    return doc ? getDefinitionLocations(doc, position, readExternalFile) : [];
   });
 
   connection.onCodeAction((params: CodeActionParams) => {
@@ -440,14 +457,14 @@ export function startServer(connection: _Connection) {
     return documents.get(doc)?.getText().split("\n")[line];
   }
 
-  connection.onHover((params: HoverParams): Hover | undefined => {
+  connection.onHover(async (params: HoverParams): Promise<Hover | undefined> => {
     const doc = documents.get(params.textDocument.uri);
 
     if (doc === undefined) {
       return;
     }
 
-    const symbolHover = getSymbolHover(doc, params.position);
+    const symbolHover = await getSymbolHover(doc, params.position, readExternalFile);
     if (symbolHover.handled) {
       return symbolHover.hover;
     }

@@ -4,7 +4,13 @@ import OpenFGAParser from "@openfga/syntax-transformer/dist/gen/OpenFGAParser";
 import OpenFGAParserListener from "@openfga/syntax-transformer/dist/gen/OpenFGAParserListener";
 import { Hover, LocationLink, MarkupKind, Position, Range } from "vscode-languageserver";
 import { TextDocument } from "vscode-languageserver-textdocument";
-import { getYamlModelSlice } from "./yaml-utils";
+import { URI } from "vscode-uri";
+import { YamlRelationRef, YamlStoreInfo, getModFileContents, getYamlStoreInfo } from "./yaml-utils";
+
+export type ReadExternalFile = (
+  baseUri: URI,
+  relativePath: string,
+) => Promise<{ uri: URI; document: TextDocument } | undefined>;
 
 type Span = { start: number; end: number };
 type Identifier = Span & { name: string };
@@ -57,38 +63,40 @@ function stripComments(source: string): string {
 }
 
 type TextSlice = { start: number; end: number };
+type TypeBlock = TextSlice & { typeName: string };
 
 const identifierPattern = "[A-Za-z_][A-Za-z0-9_-]*(?:[./][A-Za-z0-9_-]+)*";
-const typeHeaderPattern = new RegExp(`^\\s*(?:extend\\s+)?type\\s+${identifierPattern}(?:\\s*//.*)?$`);
+const typeHeaderPattern = new RegExp(`^\\s*(?:extend\\s+)?type\\s+(${identifierPattern})(?:\\s*//.*)?$`);
 const moduleHeaderPattern = new RegExp(`^\\s*module\\s+${identifierPattern}(?:\\s*//.*)?$`);
 const conditionHeaderPattern = /^\s*condition(?:\s|$)/;
 
 // Split into per-type slices so an incomplete `define` in one type does not cause ANTLR to consume the following `type` keyword.
-function typeBlocks(source: string): TextSlice[] {
-  const blocks: TextSlice[] = [];
-  let blockStart: number | undefined;
+function typeBlocks(source: string): TypeBlock[] {
+  const blocks: TypeBlock[] = [];
+  let current: { start: number; typeName: string } | undefined;
   let offset = 0;
 
   for (const line of source.match(/[^\r\n]*(?:\r\n|\r|\n|$)/g) ?? []) {
     if (!line) break;
     const trimmed = line.trimEnd();
     if (conditionHeaderPattern.test(trimmed)) {
-      if (blockStart !== undefined) {
-        blocks.push({ start: blockStart, end: offset });
-        blockStart = undefined;
+      if (current) {
+        blocks.push({ start: current.start, end: offset, typeName: current.typeName });
+        current = undefined;
       }
       break;
     }
-    if (typeHeaderPattern.test(trimmed)) {
-      if (blockStart !== undefined) blocks.push({ start: blockStart, end: offset });
-      blockStart = offset;
-    } else if (blockStart !== undefined && moduleHeaderPattern.test(trimmed)) {
-      blocks.push({ start: blockStart, end: offset });
-      blockStart = undefined;
+    const typeMatch = typeHeaderPattern.exec(trimmed);
+    if (typeMatch) {
+      if (current) blocks.push({ start: current.start, end: offset, typeName: current.typeName });
+      current = { start: offset, typeName: typeMatch[1] };
+    } else if (current && moduleHeaderPattern.test(trimmed)) {
+      blocks.push({ start: current.start, end: offset, typeName: current.typeName });
+      current = undefined;
     }
     offset += line.length;
   }
-  if (blockStart !== undefined) blocks.push({ start: blockStart, end: source.length });
+  if (current) blocks.push({ start: current.start, end: source.length, typeName: current.typeName });
   return blocks;
 }
 
@@ -173,10 +181,15 @@ function toRange(document: TextDocument, span: Span): Range {
   return { start: document.positionAt(span.start), end: document.positionAt(span.end) };
 }
 
+type ResolvedTarget = {
+  document: TextDocument;
+  declaration: Declaration;
+};
+
 type SymbolResolution =
   | { status: "unhandled" }
   | { status: "suppressed" }
-  | { status: "resolved"; origin: Span; enclosingType?: string; targets: Declaration[] };
+  | { status: "resolved"; origin: Span; enclosingType?: string; targets: ResolvedTarget[] };
 
 export type SymbolHoverResult = { handled: false } | { handled: true; hover?: Hover };
 
@@ -184,42 +197,37 @@ function spanContains(span: Span, offset: number, inclusiveEnd: boolean): boolea
   return span.start <= offset && (inclusiveEnd ? offset <= span.end : offset < span.end);
 }
 
-const yamlModelSliceCache = new WeakMap<
-  TextDocument,
-  { version: number; text: string; slice: TextSlice | undefined }
->();
+const yamlStoreInfoCache = new WeakMap<TextDocument, { version: number; text: string; info: YamlStoreInfo }>();
 
-function getModelSlice(document: TextDocument, text: string): TextSlice | undefined {
-  if (document.languageId === "openfga") {
-    return { start: 0, end: text.length };
+function getCachedYamlStoreInfo(document: TextDocument, text: string): YamlStoreInfo {
+  const cached = yamlStoreInfoCache.get(document);
+  if (cached && cached.version === document.version && cached.text === text) {
+    return cached.info;
   }
-  if (document.languageId === "yaml-store-openfga") {
-    const cached = yamlModelSliceCache.get(document);
-    if (cached && cached.version === document.version && cached.text === text) {
-      return cached.slice;
-    }
-    const slice = getYamlModelSlice(text);
-    yamlModelSliceCache.set(document, { version: document.version, text, slice });
-    return slice;
-  }
-  return undefined;
+  const info = getYamlStoreInfo(text);
+  yamlStoreInfoCache.set(document, { version: document.version, text, info });
+  return info;
 }
 
-function resolveSymbol(
+function shiftSpan(span: Span, baseOffset: number): Span {
+  return { start: span.start + baseOffset, end: span.end + baseOffset };
+}
+
+function shiftDeclaration(declaration: Declaration, baseOffset: number): Declaration {
+  return {
+    ...declaration,
+    selection: shiftSpan(declaration.selection, baseOffset),
+    range: shiftSpan(declaration.range, baseOffset),
+  };
+}
+
+function resolveInDslSlice(
   document: TextDocument,
-  position: Position,
+  text: string,
+  modelSlice: TextSlice,
+  offset: number,
   options: { inclusiveEnd: boolean; relationsOnly?: boolean },
 ): SymbolResolution {
-  const text = document.getText();
-  const modelSlice = getModelSlice(document, text);
-  if (!modelSlice || modelSlice.start === modelSlice.end) return { status: "unhandled" };
-
-  const offset = document.offsetAt(position);
-  const inclusiveEndAllowed = options.inclusiveEnd && !/\s/.test(text[modelSlice.end - 1]);
-  if (offset < modelSlice.start || (inclusiveEndAllowed ? offset > modelSlice.end : offset >= modelSlice.end)) {
-    return { status: "unhandled" };
-  }
-
   const baseOffset = modelSlice.start;
   const relativeOffset = offset - baseOffset;
   const source = stripComments(text.slice(modelSlice.start, modelSlice.end));
@@ -269,36 +277,159 @@ function resolveSymbol(
     targets = targetTypes.flatMap((type) => relations(type, reference.identifier.name).map((item) => item.declaration));
   }
 
-  const shiftSpan = (span: Span): Span => ({ start: span.start + baseOffset, end: span.end + baseOffset });
-  const unique = new Map<number, Declaration>();
+  const unique = new Map<number, ResolvedTarget>();
   for (const target of targets) {
     unique.set(target.selection.start, {
-      ...target,
-      selection: shiftSpan(target.selection),
-      range: shiftSpan(target.range),
+      document,
+      declaration: shiftDeclaration(target, baseOffset),
     });
   }
   return {
     status: "resolved",
-    origin: shiftSpan(reference.identifier),
+    origin: shiftSpan(reference.identifier, baseOffset),
     enclosingType: active.types[0]?.declaration.name,
     targets: [...unique.values()],
   };
 }
 
-export function getDefinitionLocations(document: TextDocument, position: Position): LocationLink[] {
-  const resolved = resolveSymbol(document, position, { inclusiveEnd: true });
+function findRelationsInSlice(
+  document: TextDocument,
+  slice: TextSlice,
+  ownerType: string,
+  relationName: string,
+): ResolvedTarget[] {
+  const source = stripComments(document.getText().slice(slice.start, slice.end));
+  const blocks = typeBlocks(source);
+  const targets: ResolvedTarget[] = [];
+
+  for (const block of blocks) {
+    if (block.typeName !== ownerType) continue;
+    const parsed = parseBlock(source, block);
+    for (const type of parsed.types) {
+      if (type.declaration.name !== ownerType) continue;
+      for (const relation of type.relations) {
+        if (relation.declaration.name === relationName) {
+          targets.push({
+            document,
+            declaration: shiftDeclaration(relation.declaration, slice.start),
+          });
+        }
+      }
+    }
+  }
+  return targets;
+}
+
+async function loadExternalModelDocuments(
+  baseUri: URI,
+  modelFile: string,
+  readExternalFile: ReadExternalFile | undefined,
+): Promise<TextDocument[]> {
+  if (!readExternalFile) return [];
+  if (/\.json$/i.test(modelFile)) return [];
+
+  const loaded = await readExternalFile(baseUri, modelFile);
+  if (!loaded) return [];
+
+  if (/(?:^|[\\/])fga\.mod$/.test(modelFile) || loaded.uri.path.endsWith("/fga.mod")) {
+    const modulePaths = [...new Set(getModFileContents(loaded.document.getText()))];
+    const moduleFiles = await Promise.all(modulePaths.map((modulePath) => readExternalFile(loaded.uri, modulePath)));
+    return moduleFiles
+      .filter((file): file is { uri: URI; document: TextDocument } => file !== undefined)
+      .map((f) => f.document);
+  }
+
+  return [loaded.document];
+}
+
+async function resolveYamlRelationRef(
+  document: TextDocument,
+  storeInfo: YamlStoreInfo,
+  ref: YamlRelationRef,
+  readExternalFile: ReadExternalFile | undefined,
+): Promise<SymbolResolution> {
+  const sources: Array<{ document: TextDocument; slice: TextSlice }> = [];
+  if (storeInfo.modelSlice && storeInfo.modelSlice.start < storeInfo.modelSlice.end) {
+    sources.push({ document, slice: storeInfo.modelSlice });
+  } else if (storeInfo.modelFile) {
+    const externalDocs = await loadExternalModelDocuments(
+      URI.parse(document.uri),
+      storeInfo.modelFile,
+      readExternalFile,
+    );
+    for (const externalDoc of externalDocs) {
+      const length = externalDoc.getText().length;
+      if (length > 0) sources.push({ document: externalDoc, slice: { start: 0, end: length } });
+    }
+  }
+
+  const unique = new Map<string, ResolvedTarget>();
+  for (const { document: targetDoc, slice } of sources) {
+    for (const target of findRelationsInSlice(targetDoc, slice, ref.ownerType, ref.relation)) {
+      unique.set(`${targetDoc.uri}#${target.declaration.selection.start}`, target);
+    }
+  }
+
+  return {
+    status: "resolved",
+    origin: { start: ref.start, end: ref.end },
+    enclosingType: ref.ownerType,
+    targets: [...unique.values()],
+  };
+}
+
+function isInsideModelSlice(text: string, modelSlice: TextSlice, offset: number, inclusiveEnd: boolean): boolean {
+  if (modelSlice.start === modelSlice.end) return false;
+  const inclusiveEndAllowed = inclusiveEnd && !/\s/.test(text[modelSlice.end - 1]);
+  return offset >= modelSlice.start && (inclusiveEndAllowed ? offset <= modelSlice.end : offset < modelSlice.end);
+}
+
+async function resolveSymbol(
+  document: TextDocument,
+  position: Position,
+  options: { inclusiveEnd: boolean; relationsOnly?: boolean },
+  readExternalFile?: ReadExternalFile,
+): Promise<SymbolResolution> {
+  const text = document.getText();
+  const offset = document.offsetAt(position);
+
+  if (document.languageId === "openfga") {
+    const slice = { start: 0, end: text.length };
+    if (!isInsideModelSlice(text, slice, offset, options.inclusiveEnd)) return { status: "unhandled" };
+    return resolveInDslSlice(document, text, slice, offset, options);
+  }
+
+  if (document.languageId === "yaml-store-openfga") {
+    const storeInfo = getCachedYamlStoreInfo(document, text);
+    if (storeInfo.modelSlice && isInsideModelSlice(text, storeInfo.modelSlice, offset, options.inclusiveEnd)) {
+      return resolveInDslSlice(document, text, storeInfo.modelSlice, offset, options);
+    }
+    const yamlRef = storeInfo.relationRefs.find((ref) => spanContains(ref, offset, options.inclusiveEnd));
+    if (yamlRef) {
+      return resolveYamlRelationRef(document, storeInfo, yamlRef, readExternalFile);
+    }
+  }
+
+  return { status: "unhandled" };
+}
+
+export async function getDefinitionLocations(
+  document: TextDocument,
+  position: Position,
+  readExternalFile?: ReadExternalFile,
+): Promise<LocationLink[]> {
+  const resolved = await resolveSymbol(document, position, { inclusiveEnd: true }, readExternalFile);
   if (resolved.status !== "resolved") return [];
 
   const originSelectionRange = toRange(document, resolved.origin);
-  return resolved.targets.map((target) => {
-    const targetStart = document.positionAt(target.selection.start);
+  return resolved.targets.map(({ document: targetDoc, declaration: target }) => {
+    const targetStart = targetDoc.positionAt(target.selection.start);
     // Use a collapsed range at the declaration start for both targetRange and targetSelectionRange.
     // VS Code renders any non-empty targetRange as a Ctrl/Cmd-hover code preview, which duplicates
     // relation hovers and shows unwanted previews for types. Collapsing both preserves the LocationLink
     // containment contract (targetRange contains targetSelectionRange) while keeping Ctrl/Cmd-click navigation.
     const collapsedTarget = { start: targetStart, end: targetStart };
-    return LocationLink.create(document.uri, collapsedTarget, collapsedTarget, originSelectionRange);
+    return LocationLink.create(targetDoc.uri, collapsedTarget, collapsedTarget, originSelectionRange);
   });
 }
 
@@ -334,18 +465,28 @@ function markdownCodeBlock(code: string): string {
   return `${fence}openfga\n${code}\n${fence}`;
 }
 
-export function getSymbolHover(document: TextDocument, position: Position): SymbolHoverResult {
-  const resolved = resolveSymbol(document, position, { inclusiveEnd: false, relationsOnly: true });
+export async function getSymbolHover(
+  document: TextDocument,
+  position: Position,
+  readExternalFile?: ReadExternalFile,
+): Promise<SymbolHoverResult> {
+  const resolved = await resolveSymbol(
+    document,
+    position,
+    { inclusiveEnd: false, relationsOnly: true },
+    readExternalFile,
+  );
   if (resolved.status === "unhandled") return { handled: false };
   if (resolved.status === "suppressed" || !resolved.targets.length) return { handled: true };
 
   const showOwnerType =
-    resolved.targets.length > 1 || resolved.targets.some((target) => target.ownerType !== resolved.enclosingType);
+    resolved.targets.length > 1 ||
+    resolved.targets.some(({ declaration: target }) => target.ownerType !== resolved.enclosingType);
 
-  const sections = resolved.targets.map((target) => {
-    const snippet = markdownCodeBlock(formatHoverSnippet(document, toRange(document, target.range)));
+  const sections = resolved.targets.map(({ document: targetDoc, declaration: target }) => {
+    const snippet = markdownCodeBlock(formatHoverSnippet(targetDoc, toRange(targetDoc, target.range)));
     if (showOwnerType && target.ownerType) {
-      const link = targetLinkUri(document, target);
+      const link = targetLinkUri(targetDoc, target);
       const ownerType = target.ownerType.replace(/[\\_]/g, "\\$&");
       return `[type ${ownerType}](${link})\n\n${snippet}`;
     }

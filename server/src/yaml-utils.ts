@@ -180,10 +180,73 @@ export function getTooManyTuplesException(range: TokenRange, textDocument: TextD
   };
 }
 
-export function getYamlModelSlice(text: string): { start: number; end: number } | undefined {
-  const yamlDoc = parseDocument(text, { keepSourceTokens: true });
-  if (!isMap(yamlDoc.contents)) return undefined;
+export type YamlRelationRef = {
+  ownerType: string;
+  relation: string;
+  start: number;
+  end: number;
+};
 
+export type YamlStoreInfo = {
+  modelSlice?: { start: number; end: number };
+  modelFile?: string;
+  relationRefs: YamlRelationRef[];
+};
+
+function getScalarSpan(node: unknown, text: string): { value: string; start: number; end: number } | undefined {
+  if (!isScalar(node) || typeof node.value !== "string" || !node.value.length || !node.range) return undefined;
+  let [start, end] = node.range;
+  if (
+    (node.type === Scalar.QUOTE_DOUBLE || node.type === Scalar.QUOTE_SINGLE) &&
+    end - start >= 2 &&
+    text.slice(start + 1, end - 1) === node.value
+  ) {
+    start += 1;
+    end -= 1;
+  }
+  if (start < 0 || start >= end || end > text.length) return undefined;
+  return { value: node.value, start, end };
+}
+
+function getStringField(mapNode: unknown, field: string): string | undefined {
+  if (!isMap(mapNode)) return undefined;
+  const node = mapNode.get(field, true);
+  return isScalar(node) && typeof node.value === "string" && node.value.length > 0 ? node.value : undefined;
+}
+
+function extractObjectType(objectValue: string | undefined): string | undefined {
+  if (!objectValue) return undefined;
+  const colon = objectValue.indexOf(":");
+  return colon > 0 ? objectValue.slice(0, colon) : undefined;
+}
+
+function collectTupleRelationRefs(seqNode: unknown, text: string, refs: YamlRelationRef[]): void {
+  if (!isSeq(seqNode)) return;
+  for (const item of seqNode.items) {
+    if (!isMap(item)) continue;
+    const ownerType = extractObjectType(getStringField(item, "object"));
+    if (!ownerType) continue;
+    const relation = getScalarSpan(item.get("relation", true), text);
+    if (!relation) continue;
+    refs.push({ ownerType, relation: relation.value, start: relation.start, end: relation.end });
+  }
+}
+
+function collectAssertionRelationRefs(
+  assertionsNode: unknown,
+  ownerType: string | undefined,
+  text: string,
+  refs: YamlRelationRef[],
+): void {
+  if (!ownerType || !isMap(assertionsNode)) return;
+  for (const pair of assertionsNode.items) {
+    const key = getScalarSpan(pair.key, text);
+    if (!key) continue;
+    refs.push({ ownerType, relation: key.value, start: key.start, end: key.end });
+  }
+}
+
+function extractModelSlice(yamlDoc: Document, text: string): { start: number; end: number } | undefined {
   const modelNode = yamlDoc.get("model", true);
   if (!isScalar(modelNode) || modelNode.type !== Scalar.BLOCK_LITERAL) return undefined;
 
@@ -196,6 +259,69 @@ export function getYamlModelSlice(text: string): { start: number; end: number } 
   if (text.slice(start, end) !== srcToken.source) return undefined;
 
   return { start, end };
+}
+
+export function getYamlStoreInfo(text: string): YamlStoreInfo {
+  const yamlDoc = parseDocument(text, { keepSourceTokens: true });
+  if (!isMap(yamlDoc.contents)) return { relationRefs: [] };
+
+  const modelSlice = extractModelSlice(yamlDoc, text);
+  const modelFile = !yamlDoc.has("model") ? getStringField(yamlDoc.contents, "model_file") : undefined;
+  const relationRefs: YamlRelationRef[] = [];
+
+  collectTupleRelationRefs(yamlDoc.get("tuples", true), text, relationRefs);
+
+  const testsNode = yamlDoc.get("tests", true);
+  if (isSeq(testsNode)) {
+    for (const testItem of testsNode.items) {
+      if (!isMap(testItem)) continue;
+
+      collectTupleRelationRefs(testItem.get("tuples", true), text, relationRefs);
+
+      const checks = testItem.get("check", true);
+      if (isSeq(checks)) {
+        for (const checkItem of checks.items) {
+          if (!isMap(checkItem)) continue;
+          const ownerType = extractObjectType(getStringField(checkItem, "object"));
+          collectAssertionRelationRefs(checkItem.get("assertions", true), ownerType, text, relationRefs);
+        }
+      }
+
+      const listObjects = testItem.get("list_objects", true);
+      if (isSeq(listObjects)) {
+        for (const listObjItem of listObjects.items) {
+          if (!isMap(listObjItem)) continue;
+          const ownerType = getStringField(listObjItem, "type");
+          collectAssertionRelationRefs(listObjItem.get("assertions", true), ownerType, text, relationRefs);
+        }
+      }
+
+      const listUsers = testItem.get("list_users", true);
+      if (isSeq(listUsers)) {
+        for (const listUserItem of listUsers.items) {
+          if (!isMap(listUserItem)) continue;
+          const ownerType = extractObjectType(getStringField(listUserItem, "object"));
+          collectAssertionRelationRefs(listUserItem.get("assertions", true), ownerType, text, relationRefs);
+        }
+      }
+    }
+  }
+
+  return { modelSlice, modelFile, relationRefs };
+}
+
+export function getModFileContents(text: string): string[] {
+  const modDoc = parseDocument(text);
+  if (!isMap(modDoc.contents)) return [];
+  const contents = modDoc.get("contents", true);
+  if (!isSeq(contents)) return [];
+  const files: string[] = [];
+  for (const item of contents.items) {
+    if (isScalar(item) && typeof item.value === "string" && item.value.length > 0) {
+      files.push(item.value);
+    }
+  }
+  return files;
 }
 
 export function getRangeFromToken(range: TokenRange | undefined | null, textDocument: TextDocument): Range {
