@@ -76,4 +76,151 @@ suite("Document symbols", () => {
       await vscode.window.activeTextEditor!.edit((edit) => edit.setEndOfLine(eol));
     }
   });
+
+  test("Navigates type and scoped relation references", async () => {
+    await activate(uri);
+    const original = doc.getText();
+    const eol = doc.eol;
+    try {
+      await setTestContent(
+        [
+          "model",
+          "  schema 1.1",
+          "type user",
+          "type team",
+          "  relations",
+          "    define member: [user]",
+          "    define viewer: [user]",
+          "type document",
+          "  relations",
+          "    define member: [team#member]",
+          "    define parent: [team]",
+          "    define viewer: [user]",
+          "    define can_delete: member or viewer",
+          "    define can_create: can_delete or viewer from parent",
+          "    define conditioned: [user with active]",
+          "    # can_delete",
+          "condition active(x: int) { x > 0 }",
+          "condition matches_template(body: string) {",
+          '  body == """',
+          "type user",
+          '"""',
+          "}",
+        ].join("\n"),
+      );
+
+      async function definition(line: number, word: string, charOffset = 1) {
+        const text = doc.lineAt(line).text;
+        const index = text.indexOf(word);
+        assert.ok(index >= 0);
+        return (
+          (await vscode.commands.executeCommand<vscode.LocationLink[]>(
+            "vscode.executeDefinitionProvider",
+            uri,
+            new vscode.Position(line, index + charOffset),
+          )) ?? []
+        );
+      }
+
+      async function expectDefinition(
+        line: number,
+        word: string,
+        targetLine: number,
+        targetName: string,
+        charOffset = 1,
+      ) {
+        const links = await definition(line, word, charOffset);
+        assert.strictEqual(links.length, 1);
+        const link = links[0];
+        assert.strictEqual(link.targetUri.toString(), uri.toString());
+        assert.ok(link.originSelectionRange);
+        assert.ok(link.targetSelectionRange);
+        assert.ok(link.targetRange.isEmpty);
+        assert.ok(link.targetRange.start.isEqual(link.targetSelectionRange.start));
+        assert.strictEqual(link.targetSelectionRange.start.line, targetLine);
+        assert.strictEqual(doc.getText(link.targetSelectionRange), targetName);
+        assert.strictEqual(doc.getText(link.originSelectionRange), targetName);
+      }
+
+      assert.strictEqual((await definition(2, "user")).length, 0);
+      assert.strictEqual((await definition(5, "member:")).length, 0);
+      await expectDefinition(5, "user", 2, "user");
+      await expectDefinition(5, "user", 2, "user", "user".length);
+      await expectDefinition(9, "team", 3, "team");
+      await expectDefinition(9, "member]", 5, "member");
+      await expectDefinition(12, "member", 9, "member");
+      await expectDefinition(12, "member", 9, "member", "member".length);
+      await expectDefinition(12, "viewer", 11, "viewer");
+      await expectDefinition(13, ": can_delete", 12, "can_delete", 3);
+      await expectDefinition(13, "viewer", 6, "viewer");
+      await expectDefinition(13, "parent", 10, "parent");
+
+      // Verify editor navigation jumps cleanly to the target identifier with collapsed targetRange
+      const activeEditor = vscode.window.activeTextEditor!;
+      const navCol = doc.lineAt(13).text.indexOf("viewer") + 1;
+      activeEditor.selection = new vscode.Selection(13, navCol, 13, navCol);
+      await vscode.commands.executeCommand("editor.action.revealDefinition");
+      assert.strictEqual(activeEditor.selection.active.line, 6);
+      assert.strictEqual(activeEditor.selection.active.character, doc.lineAt(6).text.indexOf("viewer"));
+      assert.strictEqual((await definition(0, "model")).length, 0);
+      assert.strictEqual((await definition(13, "or")).length, 0);
+      assert.strictEqual((await definition(14, "active")).length, 0);
+      assert.strictEqual((await definition(15, "can_delete")).length, 0);
+      assert.strictEqual((await definition(16, "active")).length, 0);
+
+      await vscode.window.activeTextEditor!.edit((edit) => edit.setEndOfLine(vscode.EndOfLine.CRLF));
+      await setTestContent(
+        [
+          "model",
+          "  schema 1.1",
+          "# A comment with an emoji: \u{1f9ea}",
+          "type user-group",
+          "type company/team",
+          "  relations",
+          "    define can.read: [user-group]",
+          "type broken",
+          "  relations",
+          "    define incomplete:",
+          "type my.doc",
+          "  relations",
+          "    define parent: [company/team]",
+          "    define can.write: can.read from parent",
+          "    define member: [company/team#can.read]",
+          "    define can-delete: member",
+          "    define grouped: (can-delete or member)",
+          "    define multiline: [",
+          "      user-group",
+          "    ]",
+          "    define incomplete_from: member from ",
+          "    define incomplete_wildcard: [company/team:]",
+          "    define via_wildcard: can.read from incomplete_wildcard",
+          "    define incomplete_userset: [company/team#]",
+          "    define via_userset: can.read from incomplete_userset",
+        ].join("\n"),
+      );
+      const wordAt = (line: number, snippet: string, offset: number) => {
+        const col = doc.lineAt(line).text.indexOf(snippet) + offset;
+        const range = doc.getWordRangeAtPosition(new vscode.Position(line, col));
+        return range ? doc.getText(range) : undefined;
+      };
+      assert.strictEqual(wordAt(6, "user-group", 4), "user-group");
+      assert.strictEqual(wordAt(12, "company/team", 7), "company/team");
+      assert.strictEqual(wordAt(14, "#can.read", 4), "can.read");
+      assert.strictEqual(wordAt(14, "#can.read", 0), "company/team");
+
+      await expectDefinition(6, "[user-group]", 3, "user-group", 5);
+      await expectDefinition(12, "[company/team]", 4, "company/team", 8);
+      await expectDefinition(13, ": can.read", 6, "can.read", 5);
+      await expectDefinition(13, "from parent", 12, "parent", 6);
+      await expectDefinition(14, "#can.read", 6, "can.read", 4);
+      await expectDefinition(16, "(can-delete", 15, "can-delete", 4);
+      await expectDefinition(18, "user-group", 3, "user-group", 4);
+      assert.strictEqual((await definition(20, ": member", 3)).length, 0);
+      assert.strictEqual((await definition(22, ": can.read", 3)).length, 0);
+      assert.strictEqual((await definition(24, ": can.read", 3)).length, 0);
+    } finally {
+      await setTestContent(original);
+      await vscode.window.activeTextEditor!.edit((edit) => edit.setEndOfLine(eol));
+    }
+  });
 });

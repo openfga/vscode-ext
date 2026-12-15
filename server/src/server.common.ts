@@ -35,6 +35,7 @@ import {
 import { getRangeOfWord } from "./helpers";
 import { createDiagnostics } from "./dsl-utils";
 import { getDocumentSymbols } from "./document-symbols";
+import { getDefinitionLocations, getSymbolHover } from "./definition";
 import { URI } from "vscode-uri";
 
 import { clientUtils } from "./client-utils";
@@ -74,6 +75,7 @@ export function startServer(connection: _Connection) {
         textDocumentSync: TextDocumentSyncKind.Incremental,
         hoverProvider: true,
         documentSymbolProvider: true,
+        definitionProvider: true,
         codeActionProvider: true,
         diagnosticProvider: {
           identifier: "openfga",
@@ -388,6 +390,11 @@ export function startServer(connection: _Connection) {
     return doc?.languageId === "openfga" ? getDocumentSymbols(doc.getText()) : [];
   });
 
+  connection.onDefinition(({ textDocument, position }) => {
+    const doc = documents.get(textDocument.uri);
+    return doc?.languageId === "openfga" ? getDefinitionLocations(doc, position) : [];
+  });
+
   connection.onCodeAction((params: CodeActionParams) => {
     const diagnostics = params.context.diagnostics;
 
@@ -438,6 +445,13 @@ export function startServer(connection: _Connection) {
 
     if (doc === undefined) {
       return;
+    }
+
+    if (doc.languageId === "openfga") {
+      const symbolHover = getSymbolHover(doc, params.position);
+      if (symbolHover) {
+        return symbolHover;
+      }
     }
 
     const range = getRangeOfWord(doc, params.position);

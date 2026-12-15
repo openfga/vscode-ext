@@ -6,6 +6,14 @@
 
 const path = require("path");
 const webpack = require("webpack");
+const syntaxTransformerModules = path.join(
+  __dirname,
+  "server",
+  "node_modules",
+  "@openfga",
+  "syntax-transformer",
+  "node_modules",
+);
 
 const webClientConfig = /** @type WebpackConfig */ {
   context: path.join(__dirname, "client"),
@@ -153,6 +161,15 @@ const nodeServerConfig = {
           },
         ],
       },
+      {
+        // Match the CommonJS `require` condition and resolution path used by @openfga/syntax-transformer
+        // so definition.ts shares its single ANTLR runtime without hardcoding dist filenames.
+        test: /[\\/]src[\\/]definition\.ts$/,
+        resolve: {
+          conditionNames: ["require", "node", "webpack"],
+          modules: [syntaxTransformerModules, "node_modules"],
+        },
+      },
     ],
   },
   externals: {
@@ -197,6 +214,15 @@ const browserServerConfig = {
             loader: "ts-loader",
           },
         ],
+      },
+      {
+        // Match the CommonJS `require` condition and resolution path used by @openfga/syntax-transformer
+        // so definition.ts shares its single ANTLR runtime without hardcoding dist filenames.
+        test: /[\\/]src[\\/]definition\.ts$/,
+        resolve: {
+          conditionNames: ["require", "browser", "worker", "webpack"],
+          modules: [syntaxTransformerModules, "node_modules"],
+        },
       },
     ],
   },

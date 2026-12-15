@@ -1,6 +1,6 @@
 import * as vscode from "vscode";
 import * as assert from "assert";
-import { getDocUri, activate } from "./helper";
+import { getDocUri, activate, doc, setTestContent } from "./helper";
 
 suite("Should show hover", () => {
   const docUri = getDocUri("test.fga");
@@ -10,6 +10,117 @@ suite("Should show hover", () => {
     const hover = new vscode.Hover(markdown, toRange(1, 2, 1, 8));
 
     await testHover(docUri, new vscode.Position(1, 6), [hover]);
+  });
+
+  test("Displays relation definitions on hover with owning type links", async () => {
+    await activate(docUri);
+
+    const hoverValue = async (uri: vscode.Uri, line: number, snippet: string, offset = 1) => {
+      const text = doc.lineAt(line).text;
+      const col = text.indexOf(snippet);
+      assert.ok(col >= 0);
+      const hovers = await vscode.commands.executeCommand<vscode.Hover[]>(
+        "vscode.executeHoverProvider",
+        uri,
+        new vscode.Position(line, col + offset),
+      );
+      assert.strictEqual(hovers.length, 1);
+      const content = hovers[0].contents[0];
+      assert.ok(content instanceof vscode.MarkdownString);
+      return content.value;
+    };
+
+    // Hovering a declaration name (left-hand side of `define` or `type`) does not show a redundant hover
+    const declRelationHovers = await vscode.commands.executeCommand<vscode.Hover[]>(
+      "vscode.executeHoverProvider",
+      docUri,
+      new vscode.Position(10, doc.lineAt(10).text.indexOf("owner") + 1),
+    );
+    assert.strictEqual(declRelationHovers.length, 0);
+    const declTypeHovers = await vscode.commands.executeCommand<vscode.Hover[]>(
+      "vscode.executeHoverProvider",
+      docUri,
+      new vscode.Position(14, doc.lineAt(14).text.indexOf("organization") + 1),
+    );
+    assert.strictEqual(declTypeHovers.length, 0);
+
+    // Same-type relation shows only its declaration snippet without a noisy header
+    const sameTypeHover = await hoverValue(docUri, 8, "from owner", 6);
+    assert.strictEqual(sameTypeHover, "```openfga\ndefine owner: [organization]\n```");
+
+    // Cross-type relation via `from` shows `type <owner>` link and then the relation
+    const fromHover = await hoverValue(docUri, 8, "repo_admin");
+    assert.ok(fromHover.includes("[type organization]("));
+    assert.ok(fromHover.includes("#L19,12)"));
+    assert.ok(!fromHover.includes("organization#repo_admin"));
+    assert.ok(fromHover.includes("```openfga\ndefine repo_admin: [user,organization#member]\n```"));
+
+    // Keyword `from` still falls back to keyword documentation
+    const keywordHover = await hoverValue(docUri, 8, "from");
+    assert.ok(keywordHover.startsWith("**from**"));
+
+    // Type references do not show a hover popup
+    const typeHovers = await vscode.commands.executeCommand<vscode.Hover[]>(
+      "vscode.executeHoverProvider",
+      docUri,
+      new vscode.Position(10, doc.lineAt(10).text.indexOf("[organization]") + 2),
+    );
+    assert.strictEqual(typeHovers.length, 0);
+
+    // Multi-type tupleset `from` shows `type ...` link and relation for every matching target
+    const multiUri = getDocUri("symbols.fga");
+    await activate(multiUri);
+    const original = doc.getText();
+    try {
+      await setTestContent(
+        [
+          "model",
+          "  schema 1.1",
+          "type user",
+          "type folder",
+          "  relations",
+          "    define viewer: [user]",
+          "type organization",
+          "  relations",
+          "    define viewer: [user] or admin",
+          "    define admin: [user]",
+          "type document",
+          "  relations",
+          "    define parent: [folder, organization]",
+          "    define can_view: viewer from parent",
+        ].join("\n"),
+      );
+      const multiHover = await hoverValue(multiUri, 13, "viewer");
+      assert.ok(multiHover.includes("[type folder]("));
+      assert.ok(multiHover.includes("#L6,12)"));
+      assert.ok(multiHover.includes("define viewer: [user]"));
+      assert.ok(multiHover.includes("\n\n---\n\n"));
+      assert.ok(multiHover.includes("[type organization]("));
+      assert.ok(multiHover.includes("#L9,12)"));
+      assert.ok(multiHover.includes("define viewer: [user] or admin"));
+
+      // Backticks inside a multi-line relation cannot break out of the Markdown code fence
+      await setTestContent(
+        [
+          "model",
+          "  schema 1.1",
+          "type user",
+          "type doc",
+          "  relations",
+          "    define viewer: [",
+          "      ```",
+          "      # [phish](https://example.com)",
+          "      user",
+          "    ]",
+          "    define can_view: viewer",
+        ].join("\n"),
+      );
+      const fencedHover = await hoverValue(multiUri, 10, ": viewer", 3);
+      assert.ok(fencedHover.startsWith("````openfga\n"));
+      assert.ok(fencedHover.endsWith("\n````"));
+    } finally {
+      await setTestContent(original);
+    }
   });
 });
 
