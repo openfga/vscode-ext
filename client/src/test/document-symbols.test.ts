@@ -169,7 +169,7 @@ suite("Document symbols", () => {
       assert.strictEqual(activeEditor.selection.active.character, doc.lineAt(6).text.indexOf("viewer"));
       assert.strictEqual((await definition(0, "model")).length, 0);
       assert.strictEqual((await definition(13, "or")).length, 0);
-      assert.strictEqual((await definition(14, "active")).length, 0);
+      await expectDefinition(14, "active", 16, "active");
       assert.strictEqual((await definition(15, "can_delete")).length, 0);
       assert.strictEqual((await definition(16, "active")).length, 0);
 
@@ -627,6 +627,104 @@ suite("Document symbols", () => {
         0,
         "../modular-models/output.json",
       );
+
+      // Condition names and context parameters in `.fga.yaml` (single- and multi-target)
+      await setTestContent(
+        [
+          "model: |",
+          "  model",
+          "    schema 1.1",
+          "  type user",
+          "  type document",
+          "    relations",
+          "      define viewer: [user with non_expired_grant, user:* with within_hours]",
+          "  condition non_expired_grant(",
+          "    grant_time: timestamp,",
+          "    current_time: timestamp",
+          "  ) {",
+          "    current_time < grant_time",
+          "  }",
+          "  condition within_hours(current_time: timestamp, max_hour: int) {",
+          "    current_time.getHours() < max_hour",
+          "  }",
+          "tuples:",
+          "  - user: user:anne",
+          "    relation: viewer",
+          "    object: document:1",
+          "    condition:",
+          "      name: non_expired_grant",
+          "      context:",
+          '        grant_time: "2024-01-01T00:00:00Z"',
+          "tests:",
+          "  - name: cond-test",
+          "    tuples:",
+          "      - user: user:*",
+          "        relation: viewer",
+          "        object: document:2",
+          "        condition:",
+          "          name: within_hours",
+          "          context:",
+          "            max_hour: 18",
+          "    check:",
+          "      - user: user:anne",
+          "        object: document:1",
+          "        context:",
+          '          current_time: "2024-01-01T00:05:00Z"',
+          "          from: 1",
+          "        assertions:",
+          "          viewer: true",
+          "    list_objects:",
+          "      - user: user:anne",
+          "        type: document",
+          "        context:",
+          "          max_hour: 18",
+          "        assertions:",
+          "          viewer:",
+          "            - document:1",
+          "    list_users:",
+          "      - object: document:1",
+          "        user_filter:",
+          "          - type: user",
+          "        context:",
+          '          current_time: "2024-01-01T00:05:00Z"',
+          "        assertions:",
+          "          viewer:",
+          "            users:",
+          "              - user:anne",
+        ].join("\n"),
+      );
+      await expectCrossFileDef(yamlUri, 6, "non_expired_grant", yamlUri, 7, "non_expired_grant");
+      await expectCrossFileDef(yamlUri, 6, "within_hours", yamlUri, 13, "within_hours");
+      await expectCrossFileDef(yamlUri, 21, "non_expired_grant", yamlUri, 7, "non_expired_grant");
+      await expectCrossFileDef(yamlUri, 23, "grant_time", yamlUri, 8, "grant_time");
+      await expectCrossFileDef(yamlUri, 31, "within_hours", yamlUri, 13, "within_hours");
+      await expectCrossFileDef(yamlUri, 33, "max_hour", yamlUri, 13, "max_hour");
+      await expectCrossFileDef(yamlUri, 46, "max_hour", yamlUri, 13, "max_hour");
+
+      // Query context parameter shared across two conditions returns both definitions
+      for (const line of [38, 55]) {
+        const col = doc.lineAt(line).text.indexOf("current_time");
+        assert.ok(col >= 0);
+        const multiLinks =
+          (await vscode.commands.executeCommand<vscode.LocationLink[]>(
+            "vscode.executeDefinitionProvider",
+            yamlUri,
+            new vscode.Position(line, col + 1),
+          )) ?? [];
+        assert.deepStrictEqual(
+          multiLinks.map((link) => link.targetSelectionRange?.start.line),
+          [9, 13],
+        );
+      }
+
+      // Undefined context parameter returns no definitions
+      const unknownParamLinks =
+        (await vscode.commands.executeCommand<vscode.LocationLink[]>(
+          "vscode.executeDefinitionProvider",
+          yamlUri,
+          new vscode.Position(39, doc.lineAt(39).text.indexOf("from") + 1),
+        )) ?? [];
+      assert.strictEqual(unknownParamLinks.length, 0);
     } finally {
       await setTestContent(originalYaml);
     }

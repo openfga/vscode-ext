@@ -6,6 +6,8 @@ import { DocumentLink, Hover, LocationLink, MarkupKind, Position, Range } from "
 import { TextDocument } from "vscode-languageserver-textdocument";
 import { URI, Utils } from "vscode-uri";
 import {
+  YamlConditionRef,
+  YamlContextParamRef,
   YamlFileRef,
   YamlRelationRef,
   YamlStoreInfo,
@@ -22,7 +24,7 @@ export type ReadExternalFile = (
 type Span = { start: number; end: number };
 type Identifier = Span & { name: string };
 type Declaration = {
-  kind: "type" | "relation";
+  kind: "type" | "relation" | "condition" | "conditionParam";
   name: string;
   ownerType?: string;
   moduleName?: string;
@@ -32,9 +34,11 @@ type Declaration = {
 };
 type Relation = { declaration: Declaration; directTypes: string[] };
 type TypeDefinition = { declaration: Declaration; relations: Relation[] };
+type ConditionDefinition = { declaration: Declaration; parameters: Declaration[] };
 type Reference =
   | { kind: "type"; identifier: Identifier; fromExtension?: boolean }
-  | { kind: "relation"; identifier: Identifier; type: string; tupleset?: string };
+  | { kind: "relation"; identifier: Identifier; type: string; tupleset?: string }
+  | { kind: "condition"; identifier: Identifier };
 
 function identifier(context: antlr.ParserRuleContext | undefined | null, offsetDelta: number): Identifier | undefined {
   if (!context) return;
@@ -71,13 +75,115 @@ function stripComments(source: string): string {
   );
 }
 
+// Mask strings and comments with equal-length spaces (keeping line breaks) for header scanning inside CEL bodies.
+function maskStringsAndComments(source: string): string {
+  return source.replace(commentOrStringPattern, (match) => match.replace(/[^\r\n]/g, " "));
+}
+
 type TextSlice = { start: number; end: number };
 type TypeBlock = TextSlice & { typeName: string; isExtension: boolean; moduleName?: string };
+type ConditionBlock = TextSlice & { conditionName: string; moduleName?: string };
 
 const identifierPattern = "[A-Za-z_][A-Za-z0-9_-]*(?:[./][A-Za-z0-9_-]+)*";
 const typeHeaderPattern = new RegExp(`^\\s*(extend\\s+)?type\\s+(${identifierPattern})(?:\\s*//.*)?$`);
 const moduleHeaderPattern = new RegExp(`^\\s*module\\s+(${identifierPattern})(?:\\s*//.*)?$`);
 const conditionHeaderPattern = /^\s*condition(?:\s|$)/;
+const conditionDeclPattern = new RegExp(`^\\s*condition\\s+(${identifierPattern})(?:\\s*\\(|\\s*$)`);
+
+function conditionBlocks(source: string): ConditionBlock[] {
+  const masked = maskStringsAndComments(source);
+  const blocks: ConditionBlock[] = [];
+  let current: { start: number; conditionName: string; moduleName?: string } | undefined;
+  let currentModule: string | undefined;
+  let offset = 0;
+
+  for (const line of masked.match(/[^\r\n]*(?:\r\n|\r|\n|$)/g) ?? []) {
+    if (!line) break;
+    const trimmed = line.trimEnd();
+    const condMatch = conditionDeclPattern.exec(trimmed);
+    if (condMatch) {
+      if (current) blocks.push({ ...current, end: offset });
+      current = { start: offset, conditionName: condMatch[1], moduleName: currentModule };
+    } else if (typeHeaderPattern.test(trimmed)) {
+      if (current) {
+        blocks.push({ ...current, end: offset });
+        current = undefined;
+      }
+    } else {
+      const moduleMatch = moduleHeaderPattern.exec(trimmed);
+      if (moduleMatch) {
+        if (current) {
+          blocks.push({ ...current, end: offset });
+          current = undefined;
+        }
+        currentModule = moduleMatch[1];
+      }
+    }
+    offset += line.length;
+  }
+  if (current) blocks.push({ ...current, end: source.length });
+  return blocks;
+}
+
+function parseConditionBlock(source: string, block: ConditionBlock): ConditionDefinition[] {
+  const offsetDelta = block.start - 1;
+  const lexer = new OpenFGALexer(
+    new antlr.InputStream(`\n${source.slice(block.start, block.end)}`) as antlr.CharStream,
+  );
+  lexer.removeErrorListeners();
+  const parser = new OpenFGAParser(new antlr.CommonTokenStream(lexer));
+  parser.removeErrorListeners();
+
+  const conditions: ConditionDefinition[] = [];
+  let currentCondition: ConditionDefinition | undefined;
+  const listener = new OpenFGAParserListener();
+
+  listener.enterCondition = (context) => {
+    const name = identifier(context.conditionName(), offsetDelta);
+    if (!name) {
+      currentCondition = undefined;
+      return;
+    }
+    const selection = { start: name.start, end: name.end };
+    const range = declarationRange(
+      source,
+      context.CONDITION()?.symbol,
+      context.stop ?? undefined,
+      selection,
+      offsetDelta,
+    );
+    currentCondition = {
+      declaration: {
+        kind: "condition",
+        name: name.name,
+        moduleName: block.moduleName,
+        selection,
+        range,
+      },
+      parameters: [],
+    };
+    conditions.push(currentCondition);
+  };
+  listener.exitCondition = () => {
+    currentCondition = undefined;
+  };
+  listener.enterConditionParameter = (context) => {
+    const name = identifier(context.parameterName(), offsetDelta);
+    if (!name || !currentCondition) return;
+    const selection = { start: name.start, end: name.end };
+    const range = declarationRange(source, undefined, context.stop ?? undefined, selection, offsetDelta);
+    currentCondition.parameters.push({
+      kind: "conditionParam",
+      name: name.name,
+      ownerType: currentCondition.declaration.name,
+      moduleName: block.moduleName,
+      selection,
+      range,
+    });
+  };
+  new antlr.ParseTreeWalker().walk(listener, parser.condition());
+  return conditions;
+}
 
 // Split into per-type slices so an incomplete `define` in one type does not cause ANTLR to consume the following `type` keyword.
 function typeBlocks(source: string): TypeBlock[] {
@@ -186,6 +292,12 @@ function parseBlock(source: string, block: TypeBlock): { types: TypeDefinition[]
   listener.exitRelationDeclaration = () => {
     currentRelation = undefined;
   };
+  listener.enterRelationDefTypeRestriction = (context) => {
+    const condition = identifier(context.conditionName(), offsetDelta);
+    if (condition) {
+      references.push({ kind: "condition", identifier: condition });
+    }
+  };
   listener.enterRelationDefTypeRestrictionBase = (context) => {
     const type = identifier(context._relationDefTypeRestrictionType, offsetDelta);
     const relation = identifier(context._relationDefTypeRestrictionRelation, offsetDelta);
@@ -280,7 +392,42 @@ type ParsedDslSource = {
   source: string;
   blocks: TypeBlock[];
   parsedBlocks: Map<number, TypeDefinition[]>;
+  condBlocks?: ConditionBlock[];
+  parsedCondBlocks?: Map<number, ConditionDefinition[]>;
 };
+
+type ScopedConditionDefinition = {
+  document: TextDocument;
+  baseOffset: number;
+  condition: ConditionDefinition;
+};
+
+function getConditionBlocksForSource(item: ParsedDslSource): ConditionBlock[] {
+  if (!item.condBlocks) {
+    item.condBlocks = conditionBlocks(item.source);
+  }
+  return item.condBlocks;
+}
+
+function getParsedConditions(sources: ParsedDslSource[], conditionName?: string): ScopedConditionDefinition[] {
+  const result: ScopedConditionDefinition[] = [];
+  for (const item of sources) {
+    const condBlocks = getConditionBlocksForSource(item);
+    if (!item.parsedCondBlocks) item.parsedCondBlocks = new Map();
+    for (let i = 0; i < condBlocks.length; i++) {
+      if (conditionName !== undefined && condBlocks[i].conditionName !== conditionName) continue;
+      let parsed = item.parsedCondBlocks.get(i);
+      if (!parsed) {
+        parsed = parseConditionBlock(item.source, condBlocks[i]);
+        item.parsedCondBlocks.set(i, parsed);
+      }
+      for (const condition of parsed) {
+        result.push({ document: item.document, baseOffset: item.baseOffset, condition });
+      }
+    }
+  }
+  return result;
+}
 
 function getParsedTypesForNames(sources: ParsedDslSource[], names: Set<string>): ScopedTypeDefinition[] {
   const result: ScopedTypeDefinition[] = [];
@@ -350,7 +497,24 @@ async function resolveInDslSlice(
   const activeIndex = blocks.findIndex(
     (block) => block.start <= relativeOffset && (relativeOffset < block.end || block.end === source.length),
   );
-  if (activeIndex < 0) return { status: "unhandled" };
+  if (activeIndex < 0) {
+    if (options.relationsOnly) {
+      const condBlocks = conditionBlocks(source);
+      const activeCond = condBlocks.find(
+        (block) => block.start <= relativeOffset && (relativeOffset < block.end || block.end === source.length),
+      );
+      if (activeCond) {
+        const parsedConds = parseConditionBlock(source, activeCond);
+        const onCondDecl = parsedConds.some(
+          (cond) =>
+            spanContains(cond.declaration.selection, relativeOffset, false) ||
+            cond.parameters.some((param) => spanContains(param.selection, relativeOffset, false)),
+        );
+        if (onCondDecl) return { status: "suppressed" };
+      }
+    }
+    return { status: "unhandled" };
+  }
 
   const activeBlock = blocks[activeIndex];
   const active = parseBlock(source, activeBlock);
@@ -368,7 +532,7 @@ async function resolveInDslSlice(
     }
     return { status: "unhandled" };
   }
-  if (options.relationsOnly && reference.kind !== "relation" && !activeBlock.moduleName) {
+  if (options.relationsOnly && reference.kind === "type" && !activeBlock.moduleName) {
     return { status: "suppressed" };
   }
 
@@ -389,6 +553,11 @@ async function resolveInDslSlice(
     if (reference.kind === "type") {
       return getParsedTypesForNames(dslSources, new Set([reference.identifier.name])).some(
         ({ type }) => type.declaration.name === reference.identifier.name && !type.declaration.isExtension,
+      );
+    }
+    if (reference.kind === "condition") {
+      return getParsedConditions(dslSources, reference.identifier.name).some(
+        ({ condition }) => condition.declaration.name === reference.identifier.name,
       );
     }
     if (!reference.tupleset) {
@@ -431,6 +600,13 @@ async function resolveInDslSlice(
       document: targetDoc,
       declaration: shiftDeclaration(type.declaration, targetBaseOffset),
     }));
+  } else if (reference.kind === "condition") {
+    targets = getParsedConditions(dslSources, reference.identifier.name)
+      .filter(({ condition }) => condition.declaration.name === reference.identifier.name)
+      .map(({ document: targetDoc, baseOffset: targetBaseOffset, condition }) => ({
+        document: targetDoc,
+        declaration: shiftDeclaration(condition.declaration, targetBaseOffset),
+      }));
   } else {
     const targetTypeNames = reference.tupleset
       ? new Set(
@@ -445,16 +621,12 @@ async function resolveInDslSlice(
     );
   }
 
-  const unique = new Map<string, ResolvedTarget>();
-  for (const target of targets) {
-    unique.set(`${target.document.uri}#${target.declaration.selection.start}`, target);
-  }
   return {
     status: "resolved",
     origin: shiftSpan(reference.identifier, baseOffset),
     enclosingType: active.types[0]?.declaration.name,
     enclosingModule: activeBlock.moduleName,
-    targets: [...unique.values()],
+    targets: deduplicateTargets(targets),
   };
 }
 
@@ -508,12 +680,11 @@ async function loadExternalModelDocuments(
   return [loaded.document];
 }
 
-async function resolveYamlRelationRef(
+async function loadYamlModelSources(
   document: TextDocument,
   storeInfo: YamlStoreInfo,
-  ref: YamlRelationRef,
   readExternalFile: ReadExternalFile | undefined,
-): Promise<SymbolResolution> {
+): Promise<Array<{ document: TextDocument; slice: TextSlice }>> {
   const sources: Array<{ document: TextDocument; slice: TextSlice }> = [];
   if (storeInfo.modelSlice && storeInfo.modelSlice.start < storeInfo.modelSlice.end) {
     sources.push({ document, slice: storeInfo.modelSlice });
@@ -528,19 +699,95 @@ async function resolveYamlRelationRef(
       if (length > 0) sources.push({ document: externalDoc, slice: { start: 0, end: length } });
     }
   }
+  return sources;
+}
 
+function deduplicateTargets(targets: ResolvedTarget[]): ResolvedTarget[] {
   const unique = new Map<string, ResolvedTarget>();
-  for (const { document: targetDoc, slice } of sources) {
-    for (const target of findRelationsInSlice(targetDoc, slice, ref.ownerType, ref.relation)) {
-      unique.set(`${targetDoc.uri}#${target.declaration.selection.start}`, target);
-    }
+  for (const target of targets) {
+    unique.set(`${target.document.uri}#${target.declaration.selection.start}`, target);
   }
+  return [...unique.values()];
+}
 
+async function resolveYamlRelationRef(
+  document: TextDocument,
+  storeInfo: YamlStoreInfo,
+  ref: YamlRelationRef,
+  readExternalFile: ReadExternalFile | undefined,
+): Promise<SymbolResolution> {
+  const sources = await loadYamlModelSources(document, storeInfo, readExternalFile);
+  const targets = sources.flatMap(({ document: targetDoc, slice }) =>
+    findRelationsInSlice(targetDoc, slice, ref.ownerType, ref.relation),
+  );
   return {
     status: "resolved",
     origin: { start: ref.start, end: ref.end },
     enclosingType: ref.ownerType,
-    targets: [...unique.values()],
+    targets: deduplicateTargets(targets),
+  };
+}
+
+function findConditionsInSlice(
+  document: TextDocument,
+  slice: TextSlice,
+  conditionName?: string,
+): Array<{ document: TextDocument; baseOffset: number; condition: ConditionDefinition }> {
+  const source = stripComments(document.getText().slice(slice.start, slice.end));
+  const results: Array<{ document: TextDocument; baseOffset: number; condition: ConditionDefinition }> = [];
+  for (const block of conditionBlocks(source)) {
+    if (conditionName !== undefined && block.conditionName !== conditionName) continue;
+    for (const condition of parseConditionBlock(source, block)) {
+      if (conditionName === undefined || condition.declaration.name === conditionName) {
+        results.push({ document, baseOffset: slice.start, condition });
+      }
+    }
+  }
+  return results;
+}
+
+async function resolveYamlConditionRef(
+  document: TextDocument,
+  storeInfo: YamlStoreInfo,
+  ref: YamlConditionRef,
+  readExternalFile: ReadExternalFile | undefined,
+): Promise<SymbolResolution> {
+  const sources = await loadYamlModelSources(document, storeInfo, readExternalFile);
+  const targets = sources.flatMap(({ document: targetDoc, slice }) =>
+    findConditionsInSlice(targetDoc, slice, ref.condition).map(({ baseOffset, condition }) => ({
+      document: targetDoc,
+      declaration: shiftDeclaration(condition.declaration, baseOffset),
+    })),
+  );
+  return {
+    status: "resolved",
+    origin: { start: ref.start, end: ref.end },
+    targets: deduplicateTargets(targets),
+  };
+}
+
+async function resolveYamlContextParamRef(
+  document: TextDocument,
+  storeInfo: YamlStoreInfo,
+  ref: YamlContextParamRef,
+  readExternalFile: ReadExternalFile | undefined,
+): Promise<SymbolResolution> {
+  const sources = await loadYamlModelSources(document, storeInfo, readExternalFile);
+  const targets = sources.flatMap(({ document: targetDoc, slice }) =>
+    findConditionsInSlice(targetDoc, slice, ref.condition).flatMap(({ baseOffset, condition }) =>
+      condition.parameters
+        .filter((param) => param.name === ref.param)
+        .map((param) => ({
+          document: targetDoc,
+          declaration: shiftDeclaration(param, baseOffset),
+        })),
+    ),
+  );
+  return {
+    status: "resolved",
+    origin: { start: ref.start, end: ref.end },
+    enclosingType: ref.condition,
+    targets: deduplicateTargets(targets),
   };
 }
 
@@ -580,6 +827,14 @@ async function resolveSymbol(
     const yamlRef = storeInfo.relationRefs.find((ref) => spanContains(ref, offset, options.inclusiveEnd));
     if (yamlRef) {
       return resolveYamlRelationRef(document, storeInfo, yamlRef, readExternalFile);
+    }
+    const conditionRef = storeInfo.conditionRefs.find((ref) => spanContains(ref, offset, options.inclusiveEnd));
+    if (conditionRef) {
+      return resolveYamlConditionRef(document, storeInfo, conditionRef, readExternalFile);
+    }
+    const contextParamRef = storeInfo.contextParamRefs.find((ref) => spanContains(ref, offset, options.inclusiveEnd));
+    if (contextParamRef) {
+      return resolveYamlContextParamRef(document, storeInfo, contextParamRef, readExternalFile);
     }
   }
 
@@ -734,15 +989,18 @@ export async function getSymbolHover(
     };
   }
 
-  const showOwnerType =
-    resolved.targets.length > 1 ||
-    resolved.targets.some(({ declaration: target }) => target.ownerType !== resolved.enclosingType);
+  const targetKind = resolved.targets[0].declaration.kind;
+  const showOwnerHeader =
+    targetKind !== "condition" &&
+    (resolved.targets.length > 1 ||
+      resolved.targets.some(({ declaration: target }) => target.ownerType !== resolved.enclosingType));
+  const ownerPrefix = targetKind === "conditionParam" ? "condition" : "type";
 
   const sections = resolved.targets.map(({ document: targetDoc, declaration: target }) => {
     const snippet = markdownCodeBlock(formatHoverSnippet(targetDoc, toRange(targetDoc, target.range)));
-    if (showOwnerType && target.ownerType) {
+    if (showOwnerHeader && target.ownerType) {
       const link = targetLinkUri(targetDoc, target);
-      return `[type ${escapeMarkdownLabel(target.ownerType)}](${link})\n\n${snippet}`;
+      return `[${ownerPrefix} ${escapeMarkdownLabel(target.ownerType)}](${link})\n\n${snippet}`;
     }
     if (resolved.enclosingModule && target.moduleName && target.moduleName !== resolved.enclosingModule) {
       const link = targetLinkUri(targetDoc, target);

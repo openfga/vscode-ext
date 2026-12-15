@@ -438,6 +438,99 @@ suite("Should show hover", () => {
     const modUri = getDocUri("modular-models/fga.mod");
     await activate(modUri);
     assert.strictEqual((await hoverAt(modUri, 2, "model/core.fga", 1)).length, 0);
+
+    // Condition and context-parameter hovers in `.fga.yaml` (single- and multi-target)
+    const yamlUri = getDocUri("diagnostics/diagnostics.fga.yaml");
+    await activate(yamlUri);
+    const originalYaml = doc.getText();
+    try {
+      await setTestContent(
+        [
+          "model: |",
+          "  model",
+          "    schema 1.1",
+          "  type user",
+          "  type document",
+          "    relations",
+          "      define viewer: [user with non_expired_grant, user:* with within_hours]",
+          "  condition non_expired_grant(",
+          "    grant_time: timestamp, # grant timestamp",
+          "    current_time: timestamp",
+          "  ) {",
+          "    current_time < grant_time",
+          "  }",
+          "  condition within_hours(current_time: timestamp, max_hour: int) {",
+          "    current_time.getHours() < max_hour",
+          "  }",
+          "tuples:",
+          "  - user: user:anne",
+          "    relation: viewer",
+          "    object: document:1",
+          "    condition:",
+          "      name: non_expired_grant",
+          "      context:",
+          '        grant_time: "2024-01-01T00:00:00Z"',
+          "tests:",
+          "  - name: cond-test",
+          "    check:",
+          "      - user: user:anne",
+          "        object: document:1",
+          "        context:",
+          '          current_time: "2024-01-01T00:05:00Z"',
+          "          from: 1",
+          "        assertions:",
+          "          viewer: true",
+          "    list_objects:",
+          "      - user: user:anne",
+          "        type: document",
+          "        context:",
+          "          max_hour: 18",
+          "        assertions:",
+          "          viewer:",
+          "            - document:1",
+        ].join("\n"),
+      );
+
+      const expectedNonExpiredSnippet = [
+        "```openfga",
+        "condition non_expired_grant(",
+        "  grant_time: timestamp, # grant timestamp",
+        "  current_time: timestamp",
+        ") {",
+        "  current_time < grant_time",
+        "}",
+        "```",
+      ].join("\n");
+
+      // `[user with <cond>]` and `tuples[].condition.name` both show the dedented condition snippet
+      assert.strictEqual(await hoverText(yamlUri, 6, "non_expired_grant"), expectedNonExpiredSnippet);
+      assert.strictEqual(await hoverText(yamlUri, 21, "non_expired_grant"), expectedNonExpiredSnippet);
+
+      // Tuple `condition.context` parameter shows parameter declaration directly (condition name is right above)
+      assert.strictEqual(await hoverText(yamlUri, 23, "grant_time"), "```openfga\ngrant_time: timestamp\n```");
+
+      // Query `context` parameter shared across conditions lists every matching condition with clickable link
+      const sharedParamHover = await hoverText(yamlUri, 30, "current_time");
+      assert.ok(sharedParamHover.includes("[condition non\\_expired\\_grant]("));
+      assert.ok(sharedParamHover.includes("#L10,5)"));
+      assert.ok(sharedParamHover.includes("```openfga\ncurrent_time: timestamp\n```"));
+      assert.ok(sharedParamHover.includes("\n\n---\n\n"));
+      assert.ok(sharedParamHover.includes("[condition within\\_hours]("));
+      assert.ok(sharedParamHover.includes("#L14,26)"));
+
+      // Query `context` parameter matching a single condition shows `[condition <name>]` link + parameter snippet
+      const singleParamHover = await hoverText(yamlUri, 38, "max_hour");
+      assert.ok(singleParamHover.includes("[condition within\\_hours]("));
+      assert.ok(singleParamHover.includes("#L14,51)"));
+      assert.ok(singleParamHover.includes("```openfga\nmax_hour: int\n```"));
+
+      // Undefined keyword-named context param and condition declarations suppress hover fallback
+      assert.strictEqual((await hoverAt(yamlUri, 31, "from")).length, 0);
+      assert.strictEqual((await hoverAt(yamlUri, 7, "non_expired_grant")).length, 0);
+      assert.strictEqual((await hoverAt(yamlUri, 8, "grant_time")).length, 0);
+    } finally {
+      await setTestContent(originalYaml);
+    }
   });
 
   test("Links to documentation without extra characters", async () => {

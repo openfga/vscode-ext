@@ -193,11 +193,26 @@ export type YamlRelationRef = {
   end: number;
 };
 
+export type YamlConditionRef = {
+  condition: string;
+  start: number;
+  end: number;
+};
+
+export type YamlContextParamRef = {
+  param: string;
+  condition?: string;
+  start: number;
+  end: number;
+};
+
 export type YamlStoreInfo = {
   modelSlice?: { start: number; end: number };
   modelFile?: string;
   fileRefs: YamlFileRef[];
   relationRefs: YamlRelationRef[];
+  conditionRefs: YamlConditionRef[];
+  contextParamRefs: YamlContextParamRef[];
 };
 
 function getScalarSpan(node: unknown, text: string): { value: string; start: number; end: number } | undefined {
@@ -227,15 +242,45 @@ function extractObjectType(objectValue: string | undefined): string | undefined 
   return colon > 0 ? objectValue.slice(0, colon) : undefined;
 }
 
-function collectTupleRelationRefs(seqNode: unknown, text: string, refs: YamlRelationRef[]): void {
+function collectContextParamRefs(
+  contextNode: unknown,
+  condition: string | undefined,
+  text: string,
+  refs: YamlContextParamRef[],
+): void {
+  if (!isMap(contextNode)) return;
+  for (const pair of contextNode.items) {
+    const key = getScalarSpan(pair.key, text);
+    if (!key) continue;
+    refs.push({ param: key.value, condition, start: key.start, end: key.end });
+  }
+}
+
+function collectTupleRefs(
+  seqNode: unknown,
+  text: string,
+  relationRefs: YamlRelationRef[],
+  conditionRefs: YamlConditionRef[],
+  contextParamRefs: YamlContextParamRef[],
+): void {
   if (!isSeq(seqNode)) return;
   for (const item of seqNode.items) {
     if (!isMap(item)) continue;
     const ownerType = extractObjectType(getStringField(item, "object"));
-    if (!ownerType) continue;
-    const relation = getScalarSpan(item.get("relation", true), text);
-    if (!relation) continue;
-    refs.push({ ownerType, relation: relation.value, start: relation.start, end: relation.end });
+    if (ownerType) {
+      const relation = getScalarSpan(item.get("relation", true), text);
+      if (relation) {
+        relationRefs.push({ ownerType, relation: relation.value, start: relation.start, end: relation.end });
+      }
+    }
+    const conditionNode = item.get("condition", true);
+    if (isMap(conditionNode)) {
+      const condName = getScalarSpan(conditionNode.get("name", true), text);
+      if (condName) {
+        conditionRefs.push({ condition: condName.value, start: condName.start, end: condName.end });
+        collectContextParamRefs(conditionNode.get("context", true), condName.value, text, contextParamRefs);
+      }
+    }
   }
 }
 
@@ -278,16 +323,18 @@ function collectFileRef(mapNode: unknown, field: string, text: string, refs: Yam
 
 export function getYamlStoreInfo(text: string): YamlStoreInfo {
   const yamlDoc = parseDocument(text, { keepSourceTokens: true });
-  if (!isMap(yamlDoc.contents)) return { fileRefs: [], relationRefs: [] };
+  if (!isMap(yamlDoc.contents)) return { fileRefs: [], relationRefs: [], conditionRefs: [], contextParamRefs: [] };
 
   const modelSlice = extractModelSlice(yamlDoc, text);
   const modelFile = !yamlDoc.has("model") ? getStringField(yamlDoc.contents, "model_file") : undefined;
   const fileRefs: YamlFileRef[] = [];
   const relationRefs: YamlRelationRef[] = [];
+  const conditionRefs: YamlConditionRef[] = [];
+  const contextParamRefs: YamlContextParamRef[] = [];
 
   collectFileRef(yamlDoc.contents, "model_file", text, fileRefs);
   collectFileRef(yamlDoc.contents, "tuple_file", text, fileRefs);
-  collectTupleRelationRefs(yamlDoc.get("tuples", true), text, relationRefs);
+  collectTupleRefs(yamlDoc.get("tuples", true), text, relationRefs, conditionRefs, contextParamRefs);
 
   const testsNode = yamlDoc.get("tests", true);
   if (isSeq(testsNode)) {
@@ -295,7 +342,7 @@ export function getYamlStoreInfo(text: string): YamlStoreInfo {
       if (!isMap(testItem)) continue;
 
       collectFileRef(testItem, "tuple_file", text, fileRefs);
-      collectTupleRelationRefs(testItem.get("tuples", true), text, relationRefs);
+      collectTupleRefs(testItem.get("tuples", true), text, relationRefs, conditionRefs, contextParamRefs);
 
       const checks = testItem.get("check", true);
       if (isSeq(checks)) {
@@ -303,6 +350,7 @@ export function getYamlStoreInfo(text: string): YamlStoreInfo {
           if (!isMap(checkItem)) continue;
           const ownerType = extractObjectType(getStringField(checkItem, "object"));
           collectAssertionRelationRefs(checkItem.get("assertions", true), ownerType, text, relationRefs);
+          collectContextParamRefs(checkItem.get("context", true), undefined, text, contextParamRefs);
         }
       }
 
@@ -312,6 +360,7 @@ export function getYamlStoreInfo(text: string): YamlStoreInfo {
           if (!isMap(listObjItem)) continue;
           const ownerType = getStringField(listObjItem, "type");
           collectAssertionRelationRefs(listObjItem.get("assertions", true), ownerType, text, relationRefs);
+          collectContextParamRefs(listObjItem.get("context", true), undefined, text, contextParamRefs);
         }
       }
 
@@ -321,12 +370,13 @@ export function getYamlStoreInfo(text: string): YamlStoreInfo {
           if (!isMap(listUserItem)) continue;
           const ownerType = extractObjectType(getStringField(listUserItem, "object"));
           collectAssertionRelationRefs(listUserItem.get("assertions", true), ownerType, text, relationRefs);
+          collectContextParamRefs(listUserItem.get("context", true), undefined, text, contextParamRefs);
         }
       }
     }
   }
 
-  return { modelSlice, modelFile, fileRefs, relationRefs };
+  return { modelSlice, modelFile, fileRefs, relationRefs, conditionRefs, contextParamRefs };
 }
 
 export function getModFileEntries(text: string): YamlFileRef[] {
