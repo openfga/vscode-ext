@@ -57,8 +57,9 @@ function stripComments(source: string): string {
 
 type TextSlice = { start: number; end: number };
 
-const typeHeaderPattern = /^\s*(?:extend\s+)?type\s+[A-Za-z_][A-Za-z0-9_./-]*$/;
-const moduleHeaderPattern = /^\s*module\s+[A-Za-z_][A-Za-z0-9_./-]*$/;
+const identifierPattern = "[A-Za-z_][A-Za-z0-9_-]*(?:[./][A-Za-z0-9_-]+)*";
+const typeHeaderPattern = new RegExp(`^\\s*(?:extend\\s+)?type\\s+${identifierPattern}(?:\\s*//.*)?$`);
+const moduleHeaderPattern = new RegExp(`^\\s*module\\s+${identifierPattern}(?:\\s*//.*)?$`);
 const conditionHeaderPattern = /^\s*condition(?:\s|$)/;
 
 // Split into per-type slices so an incomplete `define` in one type does not cause ANTLR to consume the following `type` keyword.

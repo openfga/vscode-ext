@@ -179,7 +179,7 @@ suite("Document symbols", () => {
           "model",
           "  schema 1.1",
           "# A comment with an emoji: \u{1f9ea}",
-          "type user-group",
+          "type user-group// trailing comment",
           "type user--group",
           "type user-",
           "type company/team",
