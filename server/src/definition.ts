@@ -114,7 +114,7 @@ async function loadSiblingModuleDocuments(
   for (;;) {
     const loaded = await readExternalFile(Utils.joinPath(dir, "_"), "fga.mod");
     if (loaded) {
-      const modulePaths = [...new Set(getModFileContents(loaded.document.getText()))];
+      const modulePaths = getModulePaths(loaded.document);
       const isMember = modulePaths.some(
         (modulePath) => Utils.resolvePath(loaded.uri, "..", modulePath).toString() === normalizedFileUri,
       );
@@ -176,11 +176,11 @@ async function loadExternalModelDocuments(
   if (!readExternalFile) return [];
   if (/\.json$/i.test(modelFile)) return [];
 
-  const loaded = await readExternalFile(baseUri, modelFile);
+  const loaded = await readExternalFile(baseUri, normalizeRelativePath(modelFile));
   if (!loaded) return [];
 
   if (/(?:^|[\\/])fga\.mod$/.test(modelFile) || loaded.uri.path.endsWith("/fga.mod")) {
-    const modulePaths = [...new Set(getModFileContents(loaded.document.getText()))];
+    const modulePaths = getModulePaths(loaded.document);
     const moduleFiles = await Promise.all(modulePaths.map((modulePath) => readExternalFile(loaded.uri, modulePath)));
     return moduleFiles
       .filter((file): file is { uri: URI; document: TextDocument } => file !== undefined)
@@ -306,6 +306,11 @@ function isLocalFilePath(path: string): boolean {
 
 function normalizeRelativePath(path: string): string {
   return path.replace(/\\/g, "/");
+}
+
+// `fga.mod` entries, deduplicated and with forward slashes, so they resolve and compare like document links.
+function getModulePaths(fgaMod: TextDocument): string[] {
+  return [...new Set(getModFileContents(fgaMod.getText()).map(normalizeRelativePath))];
 }
 
 export function getDocumentLinks(document: TextDocument): DocumentLink[] {
