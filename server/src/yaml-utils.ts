@@ -1,6 +1,17 @@
 import { Range, Position, Diagnostic, DiagnosticSeverity } from "vscode-languageserver";
 
-import { Document, LineCounter, Node, Range as TokenRange, isMap, isPair, isScalar, isSeq } from "yaml";
+import {
+  Document,
+  LineCounter,
+  Node,
+  Range as TokenRange,
+  Scalar,
+  isMap,
+  isPair,
+  isScalar,
+  isSeq,
+  parseDocument,
+} from "yaml";
 import type { CST } from "yaml";
 import { ErrorObject, ValidateFunction } from "ajv";
 import { transformer, validator } from "@openfga/syntax-transformer";
@@ -167,6 +178,224 @@ export function getTooManyTuplesException(range: TokenRange, textDocument: TextD
     severity: DiagnosticSeverity.Warning,
     range: getRangeFromToken(range, textDocument),
   };
+}
+
+export type YamlFileRef = {
+  path: string;
+  start: number;
+  end: number;
+};
+
+export type YamlRelationRef = {
+  ownerType: string;
+  relation: string;
+  start: number;
+  end: number;
+};
+
+export type YamlConditionRef = {
+  condition: string;
+  start: number;
+  end: number;
+};
+
+export type YamlContextParamRef = {
+  param: string;
+  condition?: string;
+  start: number;
+  end: number;
+};
+
+export type YamlStoreInfo = {
+  modelSlice?: { start: number; end: number };
+  modelFile?: string;
+  fileRefs: YamlFileRef[];
+  relationRefs: YamlRelationRef[];
+  conditionRefs: YamlConditionRef[];
+  contextParamRefs: YamlContextParamRef[];
+};
+
+function getScalarSpan(node: unknown, text: string): { value: string; start: number; end: number } | undefined {
+  if (!isScalar(node) || typeof node.value !== "string" || !node.value.length || !node.range) return undefined;
+  let [start, end] = node.range;
+  if (
+    (node.type === Scalar.QUOTE_DOUBLE || node.type === Scalar.QUOTE_SINGLE) &&
+    end - start >= 2 &&
+    text.slice(start + 1, end - 1) === node.value
+  ) {
+    start += 1;
+    end -= 1;
+  }
+  if (start < 0 || start >= end || end > text.length) return undefined;
+  return { value: node.value, start, end };
+}
+
+function getStringField(mapNode: unknown, field: string): string | undefined {
+  if (!isMap(mapNode)) return undefined;
+  const node = mapNode.get(field, true);
+  return isScalar(node) && typeof node.value === "string" && node.value.length > 0 ? node.value : undefined;
+}
+
+function extractObjectType(objectValue: string | undefined): string | undefined {
+  if (!objectValue) return undefined;
+  const colon = objectValue.indexOf(":");
+  return colon > 0 ? objectValue.slice(0, colon) : undefined;
+}
+
+function collectContextParamRefs(
+  contextNode: unknown,
+  condition: string | undefined,
+  text: string,
+  refs: YamlContextParamRef[],
+): void {
+  if (!isMap(contextNode)) return;
+  for (const pair of contextNode.items) {
+    const key = getScalarSpan(pair.key, text);
+    if (!key) continue;
+    refs.push({ param: key.value, condition, start: key.start, end: key.end });
+  }
+}
+
+function collectTupleRefs(
+  seqNode: unknown,
+  text: string,
+  relationRefs: YamlRelationRef[],
+  conditionRefs: YamlConditionRef[],
+  contextParamRefs: YamlContextParamRef[],
+): void {
+  if (!isSeq(seqNode)) return;
+  for (const item of seqNode.items) {
+    if (!isMap(item)) continue;
+    const ownerType = extractObjectType(getStringField(item, "object"));
+    if (ownerType) {
+      const relation = getScalarSpan(item.get("relation", true), text);
+      if (relation) {
+        relationRefs.push({ ownerType, relation: relation.value, start: relation.start, end: relation.end });
+      }
+    }
+    const conditionNode = item.get("condition", true);
+    if (isMap(conditionNode)) {
+      const condName = getScalarSpan(conditionNode.get("name", true), text);
+      if (condName) {
+        conditionRefs.push({ condition: condName.value, start: condName.start, end: condName.end });
+        collectContextParamRefs(conditionNode.get("context", true), condName.value, text, contextParamRefs);
+      }
+    }
+  }
+}
+
+function collectAssertionRelationRefs(
+  assertionsNode: unknown,
+  ownerType: string | undefined,
+  text: string,
+  refs: YamlRelationRef[],
+): void {
+  if (!ownerType || !isMap(assertionsNode)) return;
+  for (const pair of assertionsNode.items) {
+    const key = getScalarSpan(pair.key, text);
+    if (!key) continue;
+    refs.push({ ownerType, relation: key.value, start: key.start, end: key.end });
+  }
+}
+
+function extractModelSlice(yamlDoc: Document, text: string): { start: number; end: number } | undefined {
+  const modelNode = yamlDoc.get("model", true);
+  if (!isScalar(modelNode) || modelNode.type !== Scalar.BLOCK_LITERAL) return undefined;
+
+  const srcToken = modelNode.srcToken;
+  if (!srcToken || srcToken.type !== "block-scalar" || !modelNode.range) return undefined;
+
+  const end = modelNode.range[1];
+  const start = end - srcToken.source.length;
+  if (start < 0 || start > end || end > text.length) return undefined;
+  if (text.slice(start, end) !== srcToken.source) return undefined;
+
+  return { start, end };
+}
+
+function collectFileRef(mapNode: unknown, field: string, text: string, refs: YamlFileRef[]): void {
+  if (!isMap(mapNode)) return;
+  const span = getScalarSpan(mapNode.get(field, true), text);
+  if (span) {
+    refs.push({ path: span.value, start: span.start, end: span.end });
+  }
+}
+
+export function getYamlStoreInfo(text: string): YamlStoreInfo {
+  const yamlDoc = parseDocument(text, { keepSourceTokens: true });
+  if (!isMap(yamlDoc.contents)) return { fileRefs: [], relationRefs: [], conditionRefs: [], contextParamRefs: [] };
+
+  const modelSlice = extractModelSlice(yamlDoc, text);
+  const modelFile = !yamlDoc.has("model") ? getStringField(yamlDoc.contents, "model_file") : undefined;
+  const fileRefs: YamlFileRef[] = [];
+  const relationRefs: YamlRelationRef[] = [];
+  const conditionRefs: YamlConditionRef[] = [];
+  const contextParamRefs: YamlContextParamRef[] = [];
+
+  collectFileRef(yamlDoc.contents, "model_file", text, fileRefs);
+  collectFileRef(yamlDoc.contents, "tuple_file", text, fileRefs);
+  collectTupleRefs(yamlDoc.get("tuples", true), text, relationRefs, conditionRefs, contextParamRefs);
+
+  const testsNode = yamlDoc.get("tests", true);
+  if (isSeq(testsNode)) {
+    for (const testItem of testsNode.items) {
+      if (!isMap(testItem)) continue;
+
+      collectFileRef(testItem, "tuple_file", text, fileRefs);
+      collectTupleRefs(testItem.get("tuples", true), text, relationRefs, conditionRefs, contextParamRefs);
+
+      const checks = testItem.get("check", true);
+      if (isSeq(checks)) {
+        for (const checkItem of checks.items) {
+          if (!isMap(checkItem)) continue;
+          const ownerType = extractObjectType(getStringField(checkItem, "object"));
+          collectAssertionRelationRefs(checkItem.get("assertions", true), ownerType, text, relationRefs);
+          collectContextParamRefs(checkItem.get("context", true), undefined, text, contextParamRefs);
+        }
+      }
+
+      const listObjects = testItem.get("list_objects", true);
+      if (isSeq(listObjects)) {
+        for (const listObjItem of listObjects.items) {
+          if (!isMap(listObjItem)) continue;
+          const ownerType = getStringField(listObjItem, "type");
+          collectAssertionRelationRefs(listObjItem.get("assertions", true), ownerType, text, relationRefs);
+          collectContextParamRefs(listObjItem.get("context", true), undefined, text, contextParamRefs);
+        }
+      }
+
+      const listUsers = testItem.get("list_users", true);
+      if (isSeq(listUsers)) {
+        for (const listUserItem of listUsers.items) {
+          if (!isMap(listUserItem)) continue;
+          const ownerType = extractObjectType(getStringField(listUserItem, "object"));
+          collectAssertionRelationRefs(listUserItem.get("assertions", true), ownerType, text, relationRefs);
+          collectContextParamRefs(listUserItem.get("context", true), undefined, text, contextParamRefs);
+        }
+      }
+    }
+  }
+
+  return { modelSlice, modelFile, fileRefs, relationRefs, conditionRefs, contextParamRefs };
+}
+
+export function getModFileEntries(text: string): YamlFileRef[] {
+  const modDoc = parseDocument(text);
+  if (!isMap(modDoc.contents)) return [];
+  const contents = modDoc.get("contents", true);
+  if (!isSeq(contents)) return [];
+  const entries: YamlFileRef[] = [];
+  for (const item of contents.items) {
+    const span = getScalarSpan(item, text);
+    if (span) {
+      entries.push({ path: span.value, start: span.start, end: span.end });
+    }
+  }
+  return entries;
+}
+
+export function getModFileContents(text: string): string[] {
+  return getModFileEntries(text).map((entry) => entry.path);
 }
 
 export function getRangeFromToken(range: TokenRange | undefined | null, textDocument: TextDocument): Range {

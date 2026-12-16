@@ -36,9 +36,12 @@ You can install the OpenFGA VS Code plugin from:
 
 ## Usage
 
-The extension currently offers 4 core features, with more to come.
+The extension currently offers these core features, with more to come.
 
 - Syntax Highlighting for OpenFGA files
+- Clickable file links for `model_file`, `tuple_file`, and `fga.mod` `contents` paths
+- Go to Definition for type, relation, and condition references within OpenFGA files (including across modules in `fga.mod` projects), as well as the `model` section, test `assertions`, `tuples[].relation`, `condition.name`, and `context` parameters of a `.fga.yaml` file (supporting inline `model` and external `model_file`, including `fga.mod`)
+- Hover previews for relation and condition references within OpenFGA files (including clickable `type` links for cross-type/multi-type `from` references and clickable `module` links for cross-module types, relations, and conditions in `fga.mod` models) and `.fga.yaml` files (`model` section, test `assertions`, `tuples[].relation`, `condition.name`, and `context` parameters)
 - A unique theme for OpenFGA for VS Code
   - Once installed, go to your extensions
   - Click on `OpenFGA` and click `Set Color Scheme`

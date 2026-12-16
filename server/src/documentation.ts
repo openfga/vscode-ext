@@ -47,7 +47,6 @@ export const defaultDocumentationMap: DocumentationMap = {
     link: "https://openfga.dev/docs/configuration-language#referencing-relations-on-related-objects",
   },
   [getSymbol(OpenFGAParser.SCHEMA)]: {
-    summary:
-      "Defines the schema version to be used, with currently only support for '1.1' and '1.2'.",
+    summary: "Defines the schema version to be used, with currently only support for '1.1' and '1.2'.",
   },
 };
