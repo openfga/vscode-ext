@@ -108,7 +108,12 @@ export function startServer(connection: _Connection) {
     connection.languages.diagnostics.refresh();
   });
 
+  // Files read through the client for definitions and hovers, including misses, keyed by URI.
+  // Cleared whenever a watched model file changes on disk.
+  const externalFileCache = new Map<string, ReturnType<ReadExternalFile>>();
+
   connection.onDidChangeWatchedFiles(() => {
+    externalFileCache.clear();
     // Revalidate all open text documents
     connection.languages.diagnostics.refresh();
   });
@@ -394,15 +399,18 @@ export function startServer(connection: _Connection) {
     if (openDoc) {
       return { uri, document: openDoc };
     }
-    try {
-      const result = await clientRequests.getFileContents(baseUri, relativePath);
-      return {
-        uri: result.uri,
-        document: TextDocument.create(result.uri.toString(), "openfga", 0, result.contents),
-      };
-    } catch {
-      return undefined;
+    let file = externalFileCache.get(uri.toString());
+    if (!file) {
+      file = clientRequests.getFileContents(baseUri, relativePath).then(
+        (result) => ({
+          uri: result.uri,
+          document: TextDocument.create(result.uri.toString(), "openfga", 0, result.contents),
+        }),
+        () => undefined,
+      );
+      externalFileCache.set(uri.toString(), file);
     }
+    return file;
   };
 
   connection.onDocumentSymbol(({ textDocument }) => {
