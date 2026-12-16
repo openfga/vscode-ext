@@ -178,7 +178,7 @@ suite("Document symbols", () => {
         [
           "model",
           "  schema 1.1",
-          "# A comment with an emoji: \u{1f9ea}",
+          "# A comment with an emoji: \u{1f9ea} and a name: josé",
           "type user-group// trailing comment",
           "type user--group",
           "type user-",
@@ -210,6 +210,7 @@ suite("Document symbols", () => {
         const range = doc.getWordRangeAtPosition(new vscode.Position(line, col));
         return range ? doc.getText(range) : undefined;
       };
+      assert.strictEqual(wordAt(2, "josé", 2), "josé");
       assert.strictEqual(wordAt(8, "user-group", 4), "user-group");
       assert.strictEqual(wordAt(8, "user--group", 5), "user--group");
       assert.strictEqual(wordAt(8, "user-]", 4), "user-");
