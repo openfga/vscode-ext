@@ -11,7 +11,7 @@
     "zanzibar"
   ],
   "license": "Apache-2.0",
-  "version": "0.2.27",
+  "version": "0.2.31",
   "publisher": "openfga",
   "repository": {
     "type": "git",
@@ -22,12 +22,12 @@
     "vscode": "^1.75.0"
   },
   "dependencies": {
-    "@openfga/sdk": "^0.9.7",
-    "@openfga/syntax-transformer": "^0.2.2",
-    "vscode-languageclient": "^10.1.1"
+    "@openfga/sdk": "^0.9.8",
+    "@openfga/syntax-transformer": "^0.2.3",
+    "vscode-languageclient": "^12.0.0"
   },
   "devDependencies": {
-    "@types/vscode": "^1.138.0",
+    "@types/vscode": "^1.146.0",
     "@vscode/test-electron": "^3.1.0"
   }
 }

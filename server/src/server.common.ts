@@ -39,6 +39,7 @@ import {
 } from "./yaml-utils";
 import { getRangeOfWord } from "./helpers";
 import { createDiagnostics } from "./dsl-utils";
+import { getDocumentSymbols } from "./document-symbols";
 import { URI } from "vscode-uri";
 
 import { clientUtils } from "./client-utils";
@@ -77,6 +78,7 @@ export function startServer(connection: _Connection) {
       capabilities: {
         textDocumentSync: TextDocumentSyncKind.Incremental,
         hoverProvider: true,
+        documentSymbolProvider: true,
         codeActionProvider: true,
         diagnosticProvider: {
           identifier: "openfga",
@@ -460,6 +462,11 @@ export function startServer(connection: _Connection) {
     return { items: [], kind: "full" };
   });
 
+  connection.onDocumentSymbol(({ textDocument }) => {
+    const doc = documents.get(textDocument.uri);
+    return doc?.languageId === "openfga" ? getDocumentSymbols(doc.getText()) : [];
+  });
+
   connection.onCodeAction((params: CodeActionParams) => {
     const diagnostics = params.context.diagnostics;
 
@@ -522,7 +529,9 @@ export function startServer(connection: _Connection) {
 
     const contents: MarkupContent = {
       kind: MarkupKind.Markdown,
-      value: `**${symbol}**  \n${docSummary.summary}  \n[Link to documentation](${docSummary.link}])`,
+      value:
+        `**${symbol}**  \n${docSummary.summary}` +
+        (docSummary.link ? `  \n[Link to documentation](${docSummary.link})` : ""),
     };
     return {
       contents,

@@ -5,6 +5,10 @@ on:
       - "*"
 
 name: Publish Extension
+
+permissions:
+  contents: read
+
 jobs:
   test:
     permissions:
@@ -15,14 +19,11 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    # Versions below should be kept in sync with package.json devDependencies
+    # Version below should be kept in sync with package.json devDependencies
+    # VS Marketplace uses Trusted Publishing (OIDC), so there is no token to verify
     steps:
-      - name: Verify VS Marketplace token
-        run: npx @vscode/vsce@3.7.1 verify-pat openfga
-        env:
-          VSCE_PAT: ${{ secrets.VS_MARKETPLACE_TOKEN }}
       - name: Verify Open VSX token
-        run: npx ovsx@0.10.9 verify-pat openfga -p "$OVSX_PAT"
+        run: npx ovsx@1.1.1 verify-pat openfga -p "$OVSX_PAT"
         env:
           OVSX_PAT: ${{ secrets.OPEN_VSX_TOKEN }}
   publish-openvsx:
@@ -36,7 +37,7 @@ jobs:
         with:
           fetch-depth: 0
       - name: Install Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # 7.0.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # 7.2.0
         with:
           node-version: 22.x
           registry-url: "https://registry.npmjs.org"
@@ -49,7 +50,7 @@ jobs:
             server/package-lock.json
       - run: npm ci
       - name: Publish to Open VSX Registry
-        uses: HaaLeo/publish-vscode-extension@ca5561daa085dee804bf9f37fe0165785a9b14db # 2.0.0
+        uses: HaaLeo/publish-vscode-extension@1b8df468b849f76a143b8c18bf0ffa2075398d12 # 2.1.0
         with:
           pat: ${{ secrets.OPEN_VSX_TOKEN }}
           preRelease: ${{ contains(github.ref, '-') }}
@@ -58,13 +59,14 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      id-token: write # Required for VS Marketplace Trusted Publishing (OIDC)
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       - name: Install Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # 7.0.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # 7.2.0
         with:
           node-version: 22.x
           registry-url: "https://registry.npmjs.org"
@@ -76,12 +78,9 @@ jobs:
             client/package-lock.json
             server/package-lock.json
       - run: npm ci
+      # Trusted Publishing requires @vscode/vsce >= 4.0.0 (--oidc flag)
       - name: Publish to Visual Studio Marketplace
-        uses: HaaLeo/publish-vscode-extension@ca5561daa085dee804bf9f37fe0165785a9b14db # 2.0.0
-        with:
-          pat: ${{ secrets.VS_MARKETPLACE_TOKEN }}
-          registryUrl: https://marketplace.visualstudio.com/
-          preRelease: ${{ contains(github.ref, '-') }}
+        run: npx @vscode/vsce@4.1.0 publish --oidc ${{ contains(github.ref, '-') && '--pre-release' || '' }}
   # Build the VSIX and attach it to the draft release created by release-please.
   attach-asset:
     runs-on: ubuntu-latest
@@ -105,4 +104,4 @@ jobs:
     needs: attach-asset
     permissions:
       contents: write
-    uses: openfga/.github/.github/workflows/undraft-release.yml@835baf31562809ad9eb884c73efc5b79318f700f # pin@main
+    uses: openfga/.github/.github/workflows/undraft-release.yml@998d8e629c0362827ca44739ebcc85e003fe2ff1 # pin@main
