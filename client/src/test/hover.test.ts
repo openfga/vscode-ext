@@ -46,7 +46,7 @@ suite("Should show hover", () => {
     assert.equal(hovers[0].contents.length, 1);
     const content = hovers[0].contents[0];
     assert.ok(content instanceof vscode.MarkdownString);
-    assert.match(content.value, /^\*\*schema\*\*  \nDefines the schema version/);
+    assert.match(content.value, /^\*\*schema\*\* {2}\nDefines the schema version/);
     assert.ok(!content.value.includes("[Link to documentation]"));
     assert.ok(!content.value.includes("undefined"));
   });
