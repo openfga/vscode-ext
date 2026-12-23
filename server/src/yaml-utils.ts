@@ -99,18 +99,26 @@ export function validateYamlStore(
         message = key.join(".") + " " + e.message;
       } else if (e.keyword === "type") {
         const key = e.instancePath.substring(1).split("/");
-        diagnosticRange = getRangeFromToken(map.nodes.get(key.join(".")), textDocument);
+        diagnosticRange = getRangeFromToken(findRange(map, yamlDoc, e.instancePath), textDocument);
         message = key.join(".") + " " + e.message;
       } else {
         // All other schema errors
         const key = e.instancePath.substring(1).replace(/\//g, ".");
-        diagnosticRange = getRangeFromToken(map.nodes.get(key), textDocument);
+        diagnosticRange = getRangeFromToken(findRange(map, yamlDoc, e.instancePath), textDocument);
         message = key + " " + e.message;
       }
       diagnostics.push({ message: message, range: diagnosticRange, severity, source: "OpenFGAYamlValidationError" });
     });
   }
   return diagnostics;
+}
+
+// The source map only holds non-empty scalars, so fall back to the node itself for an
+// error on a map, a list or an empty value.
+function findRange(map: YAMLSourceMap, yamlDoc: Document, instancePath: string): TokenRange | null | undefined {
+  const path = instancePath.substring(1);
+  const node = yamlDoc.getIn(path.split("/"), true) as Node | undefined;
+  return map.nodes.get(path.replace(/\//g, ".")) ?? node?.range;
 }
 
 export class YAMLSourceMap {
