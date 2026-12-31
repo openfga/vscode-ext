@@ -161,6 +161,39 @@ suite("Should get diagnostics", () => {
       },
     ]);
   });
+
+  test("Places errors on an empty value in a list of an fga.yaml file", async () => {
+    const docUri = getDocUri("diagnostics/list-entry-empty-value.fga.yaml");
+
+    await testDiagnostics(docUri, [
+      {
+        message: 'tests.0.list_users.0.assertions.viewer.users.1 must match format "user"',
+        range: toRange(21, 16, 21, 18),
+        severity: vscode.DiagnosticSeverity.Error,
+        source: "OpenFGAYamlValidationError",
+      },
+      {
+        message:
+          "warning:  does not match any existing tuples; the check is still valid - but double check to ensure this is intended.",
+        range: toRange(19, 12, 19, 17),
+        severity: vscode.DiagnosticSeverity.Warning,
+        source: "OpenFGAYamlValidationError",
+      },
+    ]);
+  });
+
+  test("Places errors on a list entry of the wrong type in an fga.yaml file", async () => {
+    const docUri = getDocUri("diagnostics/list-entry-wrong-type.fga.yaml");
+
+    await testDiagnostics(docUri, [
+      {
+        message: "tests.0.check.0 must be object",
+        range: toRange(14, 8, 14, 10),
+        severity: vscode.DiagnosticSeverity.Error,
+        source: "OpenFGAYamlValidationError",
+      },
+    ]);
+  });
 });
 
 function toRange(sLine: number, sChar: number, eLine: number, eChar: number) {
