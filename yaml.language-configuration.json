@@ -1,4 +1,12 @@
 {
+  // Include `.`, `-`, and `/` inside OpenFGA extended identifiers (e.g. `can.read`, `user-group`,
+  // `user--group`, `user-`, `company/team`) so VS Code treats the full name as one word for
+  // Cmd/Ctrl-click Go to Definition and word selection inside the embedded `model` block.
+  // Unicode letter classes keep non-ASCII words such as `josé` whole in comments and YAML values.
+  "wordPattern": {
+    "pattern": "[\\p{L}_][\\p{L}\\p{N}_-]*(?:[./][\\p{L}\\p{N}_-]+)*|-?\\d+(?:\\.\\d+)?",
+    "flags": "u"
+  },
   "comments": {
     "lineComment": "#"
   }
